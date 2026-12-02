@@ -1,164 +1,289 @@
--- Tradewise: scanning the auction house.
--- Two ways. Fast: one query for everything (the game allows it about every 15 minutes). Otherwise page by page, 50
--- auctions at a time, as fast as the game accepts queries. Both read the same rows and end in the same place.
--- Written for the auction house functions of Classic (QueryAuctionItems, GetAuctionItemInfo). If the game has only
--- the newer ones (C_AuctionHouse), the scan says so instead of failing; /tw probe then tells what there is.
+-- Tradewise: scanning the auction house, with the game's C_AuctionHouse functions (what /tw probe found on Forever).
+-- Two ways to read everything:
+--   all     C_AuctionHouse.ReplicateItems: every auction in one go. The game allows it about every 15 minutes.
+--   browse  an empty search, read to its end: per item the lowest price and how many are for sale, nothing more.
+--           After it, the items that look like a tip are looked up one by one, so the tips know how many units there are.
+-- And one item at a time (lookup): every auction of it, which is what selling, buying and the undercut check need.
 local _, TW = ...
-local S = { state = 'idle' }
+local S = { state = 'idle', byAuction = {} }
 TW.Scan = S
 
-local PAGE = 50
-local CHUNK = 1500        -- rows read per frame in a fast scan, so the game does not freeze
-local WAIT_MAX = 12       -- seconds to wait for an answer before the page is asked again
+local CHUNK = 2000           -- rows read per frame in an "all" scan, so the game does not freeze
+local ALL_WAIT, WAIT = 25, 12
+local ALL_EVERY = 15 * 60
+local REFINE_MAX = 40        -- lookups after a browse scan
 
-local byItem, rows, auctions, noBuyout, unread
-local page, pages, total, sentAt, tries, readAt, startAt, cursor, last
-local job          -- set while one item is looked up instead of everything: { id, name, cb }
+local startAt, sentAt, tries, rows, cursor, raw, job, scanTime, seen
+local finishScan, search
 
+local function AH() return C_AuctionHouse end
 local function progress(text, frac) S.text, S.frac = text, frac; TW.fire('SCAN_PROGRESS', text, frac) end
+local function ready() local a = AH(); return not a.IsThrottledMessageSystemReady or a.IsThrottledMessageSystemReady() end
+local function sorts()
+  local E = Enum and Enum.AuctionHouseSortOrder
+  if E and E.Price then return { { sortOrder = E.Price, reverseSort = false } } end
+  return {}
+end
 
 function S.stop(why)
   if S.state == 'idle' then return end
-  S.state = 'idle'
-  byItem, rows = nil, nil
   local j = job
-  job = nil
+  S.state, raw, job = 'idle', nil, nil
   progress(why or 'stopped', nil)
-  if why and not j then TW.print('Scan ' .. why .. '.') end
+  if why and (not j or j.quiet) then TW.print('Scan ' .. why .. '.') end     -- a lookup tells its caller instead
+  TW.fire('SCAN_END')
   if j then j.cb(nil, why) end
-  TW.fire('SCAN_END')
 end
 
--- one row of the list: adds the auction to its item
-local function readRow(i)
-  local name, _, count, quality, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemId = GetAuctionItemInfo('list', i)
-  if not itemId or itemId == 0 then
-    local link = GetAuctionItemLink and GetAuctionItemLink('list', i)
-    itemId = TW.itemId(link)
-  end
-  if not itemId then return false end
-  if job and itemId ~= job.id then return true end
-  if S.diag and #S.diag.rows < 5 then S.diag.rows[#S.diag.rows + 1] = { GetAuctionItemInfo('list', i) } end
-  auctions = auctions + 1
-  count = (count and count > 0) and count or 1
-  local e = byItem[itemId]
-  if not e then e = { list = {}, n = 0 }; byItem[itemId] = e end
-  e.n = e.n + 1
-  if name and name ~= '' and not e.name then e.name, e.q = name, quality end
-  if buyout and buyout > 0 then e.list[#e.list + 1] = { buyout / count, count, owner, page }
-  else noBuyout = noBuyout + 1 end
-  return true
-end
-
--- one item was looked up: its price is stored, and the caller gets what is for sale right now
+-- ===== one item =====
 local function finishJob()
-  local j, e = job, byItem[job.id]
-  local me = UnitName and UnitName('player') or nil
-  local res = { units = 0, auctions = e and e.n or 0, list = e and e.list or {}, shown = j.single or (page - 1) }
-  for _, a in ipairs(res.list) do
-    res.units = res.units + a[2]
-    if not res.min or a[1] < res.min then res.min = a[1] end
-    if me and a[3] == me then if not res.mine or a[1] < res.mine then res.mine = a[1] end
-    elseif not res.other or a[1] < res.other then res.other = a[1] end
+  local j, a = job, AH()
+  local res = { units = 0, auctions = 0, list = {}, commodity = j.commodity }
+  if j.commodity then
+    for i = 1, a.GetNumCommoditySearchResults(j.id) or 0 do
+      local r = a.GetCommoditySearchResultInfo(j.id, i)
+      if r and r.unitPrice and r.unitPrice > 0 then
+        res.list[#res.list + 1] = { r.unitPrice, r.quantity or 1, (r.containsOwnerItem or r.containsAccountItem) and true or false, r.auctionID }
+      end
+    end
+  elseif j.key then
+    for i = 1, a.GetNumItemSearchResults(j.key) or 0 do
+      local r = a.GetItemSearchResultInfo(j.key, i)
+      if r and r.buyoutAmount and r.buyoutAmount > 0 then
+        local qty = (r.quantity and r.quantity > 0) and r.quantity or 1
+        res.list[#res.list + 1] = { r.buyoutAmount, qty, (r.containsOwnerItem or r.containsAccountItem) and true or false, r.auctionID }
+        if r.auctionID then S.byAuction[r.auctionID] = { id = j.id, qty = qty, buyout = r.buyoutAmount } end
+      end
+    end
   end
-  if e and #e.list > 0 and not j.single then
-    local copy = {}
-    for i, a in ipairs(e.list) do copy[i] = { a[1], a[2] } end
-    TW.Prices.store(TW.realm(), j.id, copy, e.n, time())
+  table.sort(res.list, function(x, y) return x[1] < y[1] end)
+  local copy = {}
+  for i, r in ipairs(res.list) do
+    res.units, res.auctions = res.units + r[2], res.auctions + 1
+    if not res.min then res.min = r[1] end
+    if r[3] then res.mine = res.mine or r[1] else res.other = res.other or r[1] end
+    copy[i] = { r[1], r[2] }
   end
-  S.state, byItem, job = 'idle', nil, nil
-  progress('done', 1)
-  TW.fire('SCAN_END')
+  if #copy > 0 then TW.Prices.store(TW.realm(), j.id, copy, res.auctions, time()) end
+  job = nil
+  if not j.quiet then S.state = 'idle'; progress('done', 1); TW.fire('SCAN_END') end
   j.cb(res)
 end
 
-local function finish()
-  if job then finishJob(); return end
-  local realm, now, items = TW.realm(), time(), 0
-  for id, e in pairs(byItem) do
-    if #e.list > 0 then
-      TW.Prices.store(realm, id, e.list, e.n, now)
-      local it = realm.items[id]
-      if it and e.name then it.n, it.q = e.name, e.q end
-      items = items + 1
+-- starts the search for one item; quiet = part of a scan, not a lookup of its own
+search = function(id, cb, quiet)
+  job = { id = id, cb = cb, quiet = quiet, more = 0 }
+  tries = 0
+  S.state = 'sendSearch'
+end
+
+local function readSearch()
+  local j, a = job, AH()
+  if j.commodity then
+    if a.HasFullCommoditySearchResults and not a.HasFullCommoditySearchResults(j.id) and j.more < 20 then
+      if ready() then j.more = j.more + 1; a.RequestMoreCommoditySearchResults(j.id); sentAt = GetTime(); S.state = 'waitSearch' end
+      return
     end
+  elseif j.key and a.HasFullItemSearchResults and not a.HasFullItemSearchResults(j.key) and j.more < 20 then
+    if ready() then j.more = j.more + 1; a.RequestMoreItemSearchResults(j.key); sentAt = GetTime(); S.state = 'waitSearch' end
+    return
   end
-  realm.lastScan = now
+  finishJob()
+end
+
+-- Looks one item up. cb gets { min, other (lowest of other sellers), mine (your lowest), units, auctions, commodity,
+-- list (each { price for one, units, yours, auction id }) } or nil and the reason.
+function S.lookup(id, name, cb)
+  local ok, why = S.can()
+  if not ok then cb(nil, why); return false end
+  startAt = GetTime()
+  search(id, cb, false)
+  progress('checking ' .. (name or ('item ' .. id)), 0)
+  TW.fire('SCAN_START')
+  return true
+end
+function S.isLookup() return job ~= nil and not job.quiet end
+
+-- ===== everything =====
+-- after a browse scan: the items that look like a tip are looked up, one after the other
+local function refine()
+  local ids = (TW.on('tips') and TW.Tips.candidates) and TW.Tips.candidates(REFINE_MAX) or {}
+  local i = 0
+  local function nextOne()
+    i = i + 1
+    if i > #ids then finishScan(); return end
+    progress(string.format('checking tip %d of %d', i, #ids), i / #ids)
+    search(ids[i], function() if S.state ~= 'idle' then nextOne() end end, true)
+  end
+  S.state = 'refine'
+  S.diag.refined = #ids
+  nextOne()
+end
+
+finishScan = function()
+  local realm = TW.realm()
+  realm.lastScan = scanTime
   realm.scans = (realm.scans or 0) + 1
   local secs = math.floor(GetTime() - startAt + 0.5)
-  S.diag.auctions, S.diag.items, S.diag.unread, S.diag.secs, S.diag.noBuyout = auctions, items, unread, secs, noBuyout
+  S.diag.secs = secs
   TW.db.diag = S.diag
-  S.state = 'idle'
-  byItem = nil
+  S.state, raw, job = 'idle', nil, nil
   progress('done', 1)
-  TW.print(string.format('Scan done: %d auctions of %d items in %d s.%s', auctions, items, secs,
-    unread > 0 and (' ' .. unread .. ' rows could not be read.') or ''))
+  TW.print(string.format('Scan done: %d items%s in %d s.', S.diag.items or 0, S.diag.auctions and (' from ' .. S.diag.auctions .. ' auctions') or '', secs))
   TW.fire('SCAN_END')
   TW.fire('SCAN_DONE')
 end
 
-local function sendPage()
-  -- name, min level, max level, page, usable, quality, everything at once, exact match, filter
-  QueryAuctionItems(job and job.name or '', nil, nil, page, nil, nil, false, job and true or false, nil)
-  sentAt, S.state = GetTime(), 'waitPage'
+-- "all": is the buyout of a row for the whole stack or for one unit? Nothing here settles it for this game, so the
+-- data decides: for items sold in stacks of different sizes, the right reading is the one where the prices of one
+-- item lie closer together. With no such item to judge by, the buyout is taken as the price of the stack.
+local function finishAll()
+  local unitVotes, stackVotes = 0, 0
+  for _, e in pairs(raw) do
+    if #e >= 4 then
+      local loB, hiB, loU, hiU, c0, mixed = nil, nil, nil, nil, e[2], false
+      for i = 1, #e, 2 do
+        local b, c = e[i], e[i + 1]
+        local u = b / c
+        if c ~= c0 then mixed = true end
+        if not loB or b < loB then loB = b end
+        if not hiB or b > hiB then hiB = b end
+        if not loU or u < loU then loU = u end
+        if not hiU or u > hiU then hiU = u end
+      end
+      if mixed then
+        if hiB / loB < hiU / loU then unitVotes = unitVotes + 1 elseif hiU / loU < hiB / loB then stackVotes = stackVotes + 1 end
+      end
+    end
+  end
+  local perUnit = unitVotes > stackVotes
+  local realm, items = TW.realm(), 0
+  for id, e in pairs(raw) do
+    local list = {}
+    for i = 1, #e, 2 do list[#list + 1] = { perUnit and e[i] or e[i] / e[i + 1], e[i + 1] } end
+    TW.Prices.store(realm, id, list, #list, scanTime)
+    items = items + 1
+  end
+  S.diag.items, S.diag.perUnit, S.diag.unitVotes, S.diag.stackVotes = items, perUnit, unitVotes, stackVotes
+  finishScan()
 end
 
-local function readPage()
-  local batch, all = GetNumAuctionItems('list')
-  batch, all = batch or 0, all or 0
-  -- rows whose item the game has not loaded yet come back empty; give them a moment before going on
-  local missing = 0
-  for i = 1, batch do
-    local _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, itemId = GetAuctionItemInfo('list', i)
-    if (not itemId or itemId == 0) and not (GetAuctionItemLink and GetAuctionItemLink('list', i)) then missing = missing + 1 end
+local function readAllChunk()
+  local a = AH()
+  local to = math.min(rows - 1, cursor + CHUNK - 1)
+  for i = cursor, to do
+    local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemId = a.GetReplicateItemInfo(i)
+    if #S.diag.rows < 5 then S.diag.rows[#S.diag.rows + 1] = { a.GetReplicateItemInfo(i) } end
+    if itemId and itemId > 0 and buyout and buyout > 0 then
+      count = (count and count > 0) and count or 1
+      local e = raw[itemId]
+      if not e then e = {}; raw[itemId] = e end
+      e[#e + 1] = buyout
+      e[#e + 1] = count
+      S.diag.auctions = S.diag.auctions + 1
+    end
   end
-  if missing > 0 and tries < 4 then tries = tries + 1; readAt = GetTime() + 0.4; S.state = 'retryRead'; return end
-  for i = 1, batch do if not readRow(i) then unread = unread + 1 end end
-  if job and job.single then finish(); return end
-  total = all
-  pages = math.ceil(all / PAGE)
-  page = page + 1
+  cursor = to + 1
+  progress(string.format('reading %d of %d auctions', cursor, rows), rows > 0 and cursor / rows or 1)
+  if cursor >= rows then finishAll() end
+end
+
+local function finishBrowse()
+  local a, realm = AH(), TW.realm()
+  local results, by = a.GetBrowseResults() or {}, {}
+  for _, r in ipairs(results) do
+    local id = r.itemKey and r.itemKey.itemID
+    if id and r.minPrice and r.minPrice > 0 then
+      local e = by[id]
+      if not e then e = { min = r.minPrice, qty = 0 }; by[id] = e end
+      if r.minPrice < e.min then e.min = r.minPrice end
+      e.qty = e.qty + ((r.totalQuantity and r.totalQuantity > 0) and r.totalQuantity or 1)
+    end
+  end
+  local items = 0
+  for id, e in pairs(by) do TW.Prices.storeBrief(realm, id, e.min, e.qty, scanTime); items = items + 1 end
+  S.diag.items, S.diag.entries = items, #results
+  local first = results[1]
+  if first then S.diag.rows[1] = { itemID = first.itemKey and first.itemKey.itemID, minPrice = first.minPrice, totalQuantity = first.totalQuantity } end
+  realm.lastScan = scanTime          -- the tips look at what this scan saw
+  refine()
+end
+
+local function startBrowse()
+  S.diag.mode, S.diag.auctions, seen = 'browse', nil, 0
   tries = 0
-  if batch == 0 or page >= pages then finish(); return end
-  progress(string.format('page %d of %d', page, pages), page / pages)
-  S.state = 'nextPage'
+  S.state = 'sendBrowse'
+  progress('asking for the price list', 0)
 end
 
 local function onUpdate()
   if S.state == 'idle' then return end
-  local now = GetTime()
+  local now, a = GetTime(), AH()
   if not TW.ahOpen then S.stop('ended: the auction house was closed'); return end
-  if S.state == 'nextPage' then
-    if CanSendAuctionQuery() then sendPage() end
-  elseif S.state == 'waitPage' or S.state == 'waitAll' then
-    if now - sentAt > (S.state == 'waitAll' and 40 or WAIT_MAX) then
+  if S.state == 'waitAll' then
+    if now - sentAt > ALL_WAIT then
+      TW.print('The fast scan got no answer (the game allows it about every 15 minutes). Reading the price list instead.')
+      startBrowse()
+    end
+  elseif S.state == 'readAll' then readAllChunk()
+  elseif S.state == 'sendBrowse' then
+    if ready() then
+      a.SendBrowseQuery({ searchString = '', sorts = sorts(), filters = {}, itemClassFilters = {} })
+      sentAt, S.state = now, 'waitBrowse'
+    end
+  elseif S.state == 'moreBrowse' then
+    if not a.HasFullBrowseResults or a.HasFullBrowseResults() then finishBrowse()
+    elseif ready() then a.RequestMoreBrowseResults(); sentAt, S.state = now, 'waitBrowse' end
+  elseif S.state == 'waitBrowse' then
+    if now - sentAt > WAIT then
       tries = tries + 1
       if tries > 3 then S.stop('ended: the auction house did not answer'); return end
-      if S.state == 'waitAll' then page = 0; S.state = 'nextPage'; TW.print('The fast scan got no answer. Scanning page by page.')
-      else S.state = 'nextPage' end
+      S.state = seen > 0 and 'moreBrowse' or 'sendBrowse'
     end
-  elseif S.state == 'retryRead' then
-    if now >= readAt then readPage() end
-  elseif S.state == 'readAll' then
-    local to = math.min(rows, cursor + CHUNK - 1)
-    for i = cursor, to do if not readRow(i) then unread = unread + 1 end end
-    cursor = to + 1
-    progress(string.format('reading %d of %d auctions', to, rows), rows > 0 and to / rows or 1)
-    if cursor > rows then finish() end
+  elseif S.state == 'sendSearch' then
+    if ready() then
+      a.SendSearchQuery(a.MakeItemKey(job.id), sorts(), false)
+      sentAt, S.state = now, 'waitSearch'
+    end
+  elseif S.state == 'waitSearch' then
+    if now - sentAt > WAIT then
+      tries = tries + 1
+      if tries > 2 then
+        local j = job
+        if j.quiet then job = nil; S.state = 'refine'; j.cb(nil) else S.stop('ended: the auction house did not answer') end
+        return
+      end
+      S.state = 'sendSearch'
+    end
+  elseif S.state == 'readSearch' then readSearch()
   end
 end
 
-TW.event('AUCTION_ITEM_LIST_UPDATE', function()
-  if S.state == 'waitPage' then readPage()
-  elseif S.state == 'waitAll' then
-    rows = GetNumAuctionItems('list') or 0
-    cursor = 1
-    if rows == 0 then finish() else S.state = 'readAll' end
-  end
+TW.event('REPLICATE_ITEM_LIST_UPDATE', function()
+  if S.state ~= 'waitAll' then return end
+  rows = AH().GetNumReplicateItems() or 0
+  cursor = 0
+  if rows == 0 then startBrowse() else S.state = 'readAll' end
+end)
+local function browseAnswer(added)
+  if S.state ~= 'waitBrowse' then return end
+  seen = seen + (type(added) == 'table' and #added or 1)
+  tries = 0
+  progress(seen > 1 and ('price list: ' .. seen .. ' entries so far') or 'reading the price list', nil)
+  S.state = 'moreBrowse'
+end
+TW.event('AUCTION_HOUSE_BROWSE_RESULTS_UPDATED', function() browseAnswer() end)
+TW.event('AUCTION_HOUSE_BROWSE_RESULTS_ADDED', browseAnswer)
+TW.event('COMMODITY_SEARCH_RESULTS_UPDATED', function(itemID)
+  if job and S.state == 'waitSearch' and itemID == job.id then job.commodity = true; S.state = 'readSearch' end
+end)
+TW.event('ITEM_SEARCH_RESULTS_UPDATED', function(itemKey)
+  if job and S.state == 'waitSearch' and type(itemKey) == 'table' and itemKey.itemID == job.id then job.commodity, job.key = false, itemKey; S.state = 'readSearch' end
 end)
 
 function S.can()
-  if type(QueryAuctionItems) ~= 'function' or type(GetAuctionItemInfo) ~= 'function' or type(CanSendAuctionQuery) ~= 'function' then
+  local a = C_AuctionHouse
+  if type(a) ~= 'table' or not a.SendBrowseQuery or not a.GetBrowseResults or not a.SendSearchQuery or not a.MakeItemKey then
     return false, 'This game does not have the auction house functions Tradewise scans with. Type /tw probe and send the result.'
   end
   if not TW.ahOpen then return false, 'Open the auction house first.' end
@@ -166,45 +291,22 @@ function S.can()
   return true
 end
 
--- Looks one item up by its exact name. cb gets { min, other (lowest of other sellers), mine (your lowest), units,
--- auctions, list (each { price for one, units, seller, page }), shown (the page the game shows now) } or nil and the
--- reason. With `single` only that page is asked for, to bring it back on screen; no price is stored then.
-function S.lookup(id, name, cb, single)
-  local ok, why = S.can()
-  if not ok then cb(nil, why); return false end
-  if not name then cb(nil, 'The game has not loaded the name of that item yet.'); return false end
-  job = { id = id, name = name, cb = cb, single = single }
-  byItem, auctions, noBuyout, unread, tries, page, pages, total = {}, 0, 0, 0, 0, single or 0, 0, 0
-  startAt = GetTime()
-  S.diag = nil
-  S.state = 'nextPage'
-  progress('checking ' .. name, 0)
-  TW.fire('SCAN_START')
-  return true
-end
-
-function S.isLookup() return job ~= nil end
-
 function S.start()
   local ok, why = S.can()
   if not ok then TW.print(why); return false end
-  job = nil
-  byItem, auctions, noBuyout, unread, tries, page, pages, total = {}, 0, 0, 0, 0, 0, 0, 0
-  startAt = GetTime()
-  S.diag = { at = time(), rows = {} }
-  local canQuery, canAll = CanSendAuctionQuery()
-  S.diag.canQuery, S.diag.canAll = canQuery, canAll
+  job, raw = nil, {}
+  startAt, scanTime = GetTime(), time()
+  S.diag = { at = scanTime, rows = {}, auctions = 0 }
   TW.fire('SCAN_START')
-  if TW.db.opt.fastScan and canAll then
+  local a = AH()
+  if TW.db.opt.fastScan and a.ReplicateItems and a.GetNumReplicateItems and scanTime - (TW.db.lastAll or 0) >= ALL_EVERY then
+    TW.db.lastAll = scanTime
     S.diag.mode = 'all'
-    QueryAuctionItems('', nil, nil, 0, nil, nil, true, false, nil)
+    a.ReplicateItems()
     sentAt, S.state = GetTime(), 'waitAll'
     progress('asking for every auction at once', 0)
   else
-    S.diag.mode = 'pages'
-    if TW.db.opt.fastScan then TW.print('The fast scan is not ready yet (the game allows it about every 15 minutes). Scanning page by page.') end
-    S.state = 'nextPage'
-    progress('starting', 0)
+    startBrowse()
   end
   return true
 end

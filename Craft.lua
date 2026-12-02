@@ -1,58 +1,51 @@
 -- Tradewise: crafting profit. When a profession window is open its recipes are read and remembered, so the Crafting
 -- tab can show them later without the window: what the materials cost on the auction house and what the result sells for.
--- Written for the Classic profession functions (GetNumTradeSkills ...). Enchanting has its own window there (the
--- "craft" functions): a recipe that makes an item counts like any other, an enchant put straight on gear has nothing
--- to sell, so it is remembered under its name with only its materials.
+-- Read with the game's C_TradeSkillUI functions. A recipe that makes no item (an enchant put straight on gear) has
+-- nothing to sell, so it is remembered under its name with only its materials.
 local _, TW = ...
 local Craft = {}
 TW.Craft = Craft
 
-local function read()
-  if not TW.on('crafting') or type(GetNumTradeSkills) ~= 'function' then return end
-  local prof = GetTradeSkillLine and GetTradeSkillLine() or nil
-  if not prof or prof == '' or prof == 'UNKNOWN' then return end
-  local book, n = {}, 0
-  for i = 1, GetNumTradeSkills() do
-    local name, kind = GetTradeSkillInfo(i)
-    local product = TW.itemId(GetTradeSkillItemLink and GetTradeSkillItemLink(i))
-    if name and kind ~= 'header' and product then
-      local lo, hi = 1, 1
-      if GetTradeSkillNumMade then lo, hi = GetTradeSkillNumMade(i) end
-      local r, complete = {}, true
-      for j = 1, GetTradeSkillNumReagents(i) do
-        local _, _, count = GetTradeSkillReagentInfo(i, j)
-        local rid = TW.itemId(GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(i, j))
-        if rid and count then r[#r + 1] = rid; r[#r + 1] = count else complete = false end
-      end
-      if complete and #r > 0 then book[product] = { n = name, made = ((lo or 1) + (hi or lo or 1)) / 2, r = r }; n = n + 1 end
-    end
-  end
-  if n > 0 then TW.db.recipes[prof] = book; TW.fire('RECIPES') end
+local function profession(T)
+  local info = (T.GetBaseProfessionInfo and T.GetBaseProfessionInfo()) or (T.GetChildProfessionInfo and T.GetChildProfessionInfo())
+  local name = info and (info.parentProfessionName or info.professionName)
+  if name and name ~= '' then return name end
+  if T.GetTradeSkillLine then local _, n = T.GetTradeSkillLine(); if type(n) == 'string' and n ~= '' then return n end end
+  return nil
 end
 
--- the Enchanting window
-local function readCraft()
-  if not TW.on('crafting') or type(GetNumCrafts) ~= 'function' or type(GetCraftInfo) ~= 'function' then return end
-  local prof = GetCraftDisplaySkillLine and GetCraftDisplaySkillLine() or nil
-  if not prof or prof == '' then return end                 -- the same window trains hunter pets: that has no skill line
-  local book, n = {}, 0
-  for i = 1, GetNumCrafts() do
-    local name, _, kind = GetCraftInfo(i)
-    if name and kind ~= 'header' then
-      local r, complete = {}, true
-      for j = 1, (GetCraftNumReagents and GetCraftNumReagents(i) or 0) do
-        local _, _, count = GetCraftReagentInfo(i, j)
-        local rid = TW.itemId(GetCraftReagentItemLink and GetCraftReagentItemLink(i, j))
-        if rid and count then r[#r + 1] = rid; r[#r + 1] = count else complete = false end
-      end
-      if complete and #r > 0 then
-        local product = TW.itemId(GetCraftItemLink and GetCraftItemLink(i))     -- an enchant has a link that is no item
-        if product then book[product] = { n = name, made = 1, r = r }
-        else book['e:' .. name] = { n = name, made = 1, r = r, noItem = true } end
-        n = n + 1
-      end
+local function read()
+  local T = C_TradeSkillUI
+  if not TW.on('crafting') or type(T) ~= 'table' or not T.GetAllRecipeIDs or not T.GetRecipeSchematic then return end
+  local okP, prof = pcall(profession, T)
+  if not okP or not prof then return end
+  local ids = T.GetAllRecipeIDs() or {}
+  local book, n, bad = {}, 0, 0
+  for _, rid in ipairs(ids) do
+    local info = T.GetRecipeInfo and T.GetRecipeInfo(rid)
+    if info and info.learned ~= false then
+      local ok, sch = pcall(T.GetRecipeSchematic, rid, false)
+      if ok and type(sch) == 'table' then
+        local r, complete = {}, true
+        for _, slot in ipairs(sch.reagentSlotSchematics or {}) do
+          -- only what the recipe must have: optional and finishing materials are left out
+          if slot.required ~= false and (slot.reagentType == nil or slot.reagentType == 1) then
+            local first = slot.reagents and slot.reagents[1]
+            if first and first.itemID and slot.quantityRequired then r[#r + 1] = first.itemID; r[#r + 1] = slot.quantityRequired
+            else complete = false end
+          end
+        end
+        local name = sch.name or info.name
+        if complete and #r > 0 and name then
+          local made = ((sch.quantityMin or 1) + (sch.quantityMax or sch.quantityMin or 1)) / 2
+          if sch.outputItemID and sch.outputItemID > 0 then book[sch.outputItemID] = { n = name, made = made, r = r }
+          else book['e:' .. name] = { n = name, made = 1, r = r, noItem = true } end
+          n = n + 1
+        end
+      else bad = bad + 1 end
     end
   end
+  TW.db.craftDiag = { at = time(), prof = prof, recipes = #ids, kept = n, failed = bad }
   if n > 0 then TW.db.recipes[prof] = book; TW.fire('RECIPES') end
 end
 
@@ -92,6 +85,5 @@ function Craft.count()
 end
 
 TW.event('TRADE_SKILL_SHOW', read)
-TW.event('TRADE_SKILL_UPDATE', read)
-TW.event('CRAFT_SHOW', readCraft)
-TW.event('CRAFT_UPDATE', readCraft)
+TW.event('TRADE_SKILL_LIST_UPDATE', read)
+TW.event('TRADE_SKILL_DATA_SOURCE_CHANGED', read)

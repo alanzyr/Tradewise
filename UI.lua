@@ -14,11 +14,7 @@ local function qualityColor(q)
   return 1, 1, 1
 end
 
-local function icon(id)
-  if GetItemIcon then return GetItemIcon(id) end
-  local _, _, _, ic = TW.info(id)
-  return ic
-end
+local function icon(id) return TW.icon(id) end
 
 function U.name(id, it)
   if it and it.n then return it.n end
@@ -29,10 +25,15 @@ end
 
 -- shows the item in the game's own browse tab, where it can be bought
 function U.browse(id)
-  if not (TW.ahOpen and BrowseName and AuctionFrameBrowse_Search) then return false end
-  if AuctionFrameTab_OnClick and AuctionFrameTab1 then pcall(AuctionFrameTab_OnClick, AuctionFrameTab1) end
-  BrowseName:SetText(U.name(id))
-  pcall(AuctionFrameBrowse_Search)
+  local f = AuctionHouseFrame
+  if not (TW.ahOpen and f) then return false end
+  local bar = f.SearchBar
+  local ok = pcall(function()
+    if f.SetDisplayMode and AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy then f:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy) end
+    bar.SearchBox:SetText(U.name(id))
+    bar:StartSearch()
+  end)
+  if not ok then TW.print('Type "' .. U.name(id) .. '" in the search box of the auction house.') end
   return true
 end
 
@@ -142,7 +143,7 @@ local function newList(parent, cols, opt)
       local d = self.d
       if not d or not d.id then return end
       if IsShiftKeyDown and IsShiftKeyDown() then
-        local _, link = GetItemInfo(d.id)
+        local _, _, _, _, link = TW.info(d.id)
         if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
       elseif opt.onClick then opt.onClick(d, btn)
       else U.browse(d.id) end
@@ -311,19 +312,18 @@ local function buildBuy(page)
       if b.id ~= id then return end
       if not n then b.status:SetText(tostring(units))
       elseif n == 0 then b.status:SetText('Nothing at or under your price right now.')
-      else b.status:SetText(string.format('%d auction%s at or under your price: %d units for %s. Each click on Buy buys the cheapest.', n, n == 1 and '' or 's', units, TW.money(cost))) end
+      else b.status:SetText(string.format('%d units at or under your price, %s for all of them. Click Buy.', units, TW.money(cost))) end
     end)
   end)
   find:SetPoint('LEFT', rm, 'RIGHT', 16, 0)
   tooltip(find, 'Find', 'Looks the item up on the auction house and shows what is at or under your price.')
   local buy = button(page, 'Buy', 60, function()
     if not b.id then return end
-    local ok, units, paid = TW.Buy.buy(b.id)
-    if ok then b.status:SetText(string.format('Bought %d for %s. Click Buy again for the next one.', units, TW.money(paid)))
-    else b.status:SetText(units) end
+    local _, text = TW.Buy.buy(b.id)
+    b.status:SetText(text)
   end)
   buy:SetPoint('LEFT', find, 'RIGHT', 6, 0)
-  tooltip(buy, 'Buy', 'Buys the cheapest auction at or under your price on the page Find brought up. One auction for every click.')
+  tooltip(buy, 'Buy', 'Buys what Find found at or under your price. An item sold auction by auction: one auction for every click. A commodity: the first click asks the auction house for the price of all the units, the second confirms.')
   local show = button(page, 'Browse', 70, function() if b.id and not U.browse(b.id) then TW.print('Open the auction house first.') end end)
   show:SetPoint('LEFT', buy, 'RIGHT', 6, 0)
   tooltip(show, 'Browse', 'Shows the item in the game\'s own browse tab.')
@@ -386,13 +386,13 @@ end
 
 local function sellTotal()
   local s = U.sell
-  local unit, size, stacks = TW.parseMoney(s.price:GetText()), tonumber(s.size:GetText()), tonumber(s.stacks:GetText())
-  if not (s.id and unit and unit > 0 and size and size > 0 and stacks and stacks > 0) then s.total:SetText(''); return nil end
-  local text = string.format('%d x %d for %s each stack, %s in all', stacks, size, TW.money(unit * size), TW.money(unit * size * stacks))
-  local dep = TW.Sell.deposit(TW.db.opt.duration, size, stacks)
+  local unit, qty = TW.parseMoney(s.price:GetText()), tonumber(s.qty:GetText())
+  if not (s.id and unit and unit > 0 and qty and qty > 0) then s.total:SetText(''); return nil end
+  local text = string.format('%d for %s in all', qty, TW.money(unit * qty))
+  local dep = TW.Sell.deposit(s.id, qty, TW.db.opt.duration)
   if dep and dep > 0 then text = text .. ', deposit ' .. TW.money(dep) end
   s.total:SetText(text)
-  return unit, size, stacks
+  return unit, qty
 end
 
 local function sellPrice(live)
@@ -416,8 +416,7 @@ local function selectSell(d)
   U.sellList.draw()
   if not d then s.name:SetText('Click an item in the list to sell it.'); s.info:SetText(''); s.total:SetText(''); return end
   s.name:SetText(d.name)
-  s.size:SetText(tostring(d.stack))
-  s.stacks:SetText(tostring(math.floor(d.count / d.stack)))
+  s.qty:SetText(tostring(d.count))
   sellPrice(nil)
   if TW.ahOpen then
     local id = d.id
@@ -444,29 +443,25 @@ local function buildSell(page)
   s.price = input(page, 110)
   s.price:SetPoint('LEFT', l1, 'RIGHT', 12, 0)
   tooltip(s.price, 'Price for one', 'Write it as 1g 50s, 80s or 25c. A bare number is gold.')
-  local l2 = label(page, nil, 'Stack size')
+  local l2 = label(page, nil, 'How many')
   l2:SetPoint('LEFT', s.price, 'RIGHT', 16, 0)
-  s.size = input(page, 40)
-  s.size:SetPoint('LEFT', l2, 'RIGHT', 12, 0)
-  local l3 = label(page, nil, 'Stacks')
-  l3:SetPoint('LEFT', s.size, 'RIGHT', 16, 0)
-  s.stacks = input(page, 40)
-  s.stacks:SetPoint('LEFT', l3, 'RIGHT', 12, 0)
-  for _, e in ipairs({ s.price, s.size, s.stacks }) do e:SetScript('OnTextChanged', function() sellTotal() end) end
+  s.qty = input(page, 50)
+  s.qty:SetPoint('LEFT', l2, 'RIGHT', 12, 0)
+  for _, e in ipairs({ s.price, s.qty }) do e:SetScript('OnTextChanged', function() sellTotal() end) end
   s.dur = button(page, '', 90, function(self)
     TW.db.opt.duration = TW.db.opt.duration % 3 + 1
     self:SetText(TW.Sell.DURATION[TW.db.opt.duration])
     sellTotal()
   end)
-  s.dur:SetPoint('LEFT', s.stacks, 'RIGHT', 16, 0)
+  s.dur:SetPoint('LEFT', s.qty, 'RIGHT', 16, 0)
   tooltip(s.dur, 'How long the auction runs', 'Short, medium or long: the three lengths the auction house offers. Click to change.')
   s.total = label(page)
   s.total:SetPoint('BOTTOMLEFT', page, 'BOTTOMLEFT', 4, 24)
   s.post = button(page, 'Post', 90, function()
-    local unit, size, stacks = sellTotal()
-    if not unit then TW.print('Choose an item and give a price, a stack size and a number of stacks.'); return end
-    local ok, why = TW.Sell.post(s.id, size, stacks, unit, TW.db.opt.duration)
-    if ok then TW.print(string.format('Posted %d x %d %s at %s each.', stacks, size, s.name:GetText() or '', TW.money(unit)))
+    local unit, qty = sellTotal()
+    if not unit then TW.print('Choose an item and give a price and how many.'); return end
+    local ok, why = TW.Sell.post(s.id, qty, unit, TW.db.opt.duration)
+    if ok then TW.print(string.format('Posted %d %s at %s each.', qty, s.name:GetText() or '', TW.money(unit)))
     else TW.print(why) end
   end)
   s.post:SetPoint('BOTTOMRIGHT', page, 'BOTTOMRIGHT', -4, 0)
@@ -581,7 +576,7 @@ local function buildSettings(page)
   y = y - 28
   number(page, X, y, 'days of price history kept', nil, function() return opt.keepDays end, function(v) opt.keepDays = math.max(7, math.min(120, v)) end)
   y = y - 28
-  number(page, X, y, 'copper under the lowest when selling', nil, function() return opt.undercut end, function(v) opt.undercut = math.max(0, v) end)
+  number(page, X, y, 'copper under the lowest when selling', 'Where the auction house does not take copper, the step is one silver.', function() return opt.undercut end, function(v) opt.undercut = math.max(0, v) end)
   y = y - 28
   number(page, X, y, '% of normal: never sell under this', 'When the lowest price on the auction house is far under the normal price, the suggested price stops here instead of following it down.',
     function() return opt.floorPct end, function(v) opt.floorPct = math.max(0, math.min(100, v)) end)
@@ -739,7 +734,7 @@ function U.toggle() if U.win and U.win:IsShown() then U.win:Hide() else U.show()
 
 -- two buttons above the game's auction house window
 local function ahButtons()
-  local host = AuctionFrame or AuctionHouseFrame
+  local host = AuctionHouseFrame or AuctionFrame
   if not host then return end
   if not U.ahScan then
     U.ahOpenBtn = button(host, 'Tradewise', 90, function() U.toggle() end)
@@ -764,6 +759,11 @@ end
 TW.listen('AH', function(open) if open then ahButtons() end; syncAll(); U.refresh() end)
 TW.listen('MODULES', function() ahButtons(); if U.win and U.win:IsShown() then U.showTab(U.tab) end end)
 TW.listen('BUYLIST', function() U.refresh() end)
+TW.listen('BUYQUOTE', function(q)
+  if not (U.buy.status and U.tab == 'buy') then return end
+  if q then U.buy.status:SetText(string.format('The auction house asks %s for %d. Click Buy to confirm.', TW.money(q.total), q.units))
+  else U.buy.status:SetText('The auction house could not give a price. Press Find again.') end
+end)
 TW.listen('MINE', function() if U.tab == 'mine' then U.refresh() end end)
 TW.listen('RECIPES', function() if U.tab == 'craft' then U.refresh() end end)
 TW.listen('LEDGER', function() if U.tab == 'ledger' then U.refresh() end end)

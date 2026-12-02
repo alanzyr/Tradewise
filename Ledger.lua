@@ -52,12 +52,27 @@ end
 
 function Ledger.fee(id, name, amount) add('f', id, name, 1, amount) end
 
-local function bought(list, index, bid)
-  if type(GetAuctionItemInfo) ~= 'function' then return end
-  local name, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemId = GetAuctionItemInfo(list, index)
+-- an auction bought out (C_AuctionHouse.PlaceBid with the buyout as the bid), from this addon or the game's window
+local function bought(auctionID, bid)
+  local a = C_AuctionHouse
+  local known = TW.Scan.byAuction[auctionID]
+  local info = a.GetAuctionInfoByID and a.GetAuctionInfoByID(auctionID) or nil
+  local id = (info and info.itemKey and info.itemKey.itemID) or (known and known.id)
+  local buyout = (info and info.buyoutAmount) or (known and known.buyout)
+  local qty = (info and info.quantity) or (known and known.qty) or 1
   if not buyout or buyout <= 0 or not bid or bid < buyout then return end
-  add('b', itemId or TW.itemId(GetAuctionItemLink and GetAuctionItemLink(list, index)), name, count, buyout)
+  add('b', id, id and TW.info(id) or nil, qty, bid)
 end
+
+-- a commodity purchase: asked for, priced by the game, confirmed, and then it either succeeds or fails
+local pending
+local function commodityStart(id, qty) pending = { id = id, qty = qty } end
+TW.event('COMMODITY_PRICE_UPDATED', function(_, total) if pending then pending.total = total end end)
+TW.event('COMMODITY_PURCHASE_SUCCEEDED', function()
+  if pending and pending.total then add('b', pending.id, (TW.info(pending.id)), pending.qty, pending.total) end
+  pending = nil
+end)
+TW.event('COMMODITY_PURCHASE_FAILED', function() pending = nil end)
 
 -- your gold once a day: day, copper, day, copper ...
 local function gold()
@@ -104,7 +119,9 @@ end
 
 TW.listen('READY', function()
   if hooksecurefunc then
-    if type(PlaceAuctionBid) == 'function' then hooksecurefunc('PlaceAuctionBid', bought) end
+    local a = C_AuctionHouse
+    if type(a) == 'table' and a.PlaceBid then hooksecurefunc(a, 'PlaceBid', bought) end
+    if type(a) == 'table' and a.StartCommoditiesPurchase then hooksecurefunc(a, 'StartCommoditiesPurchase', commodityStart) end
     if type(TakeInboxMoney) == 'function' then hooksecurefunc('TakeInboxMoney', took) end
     if type(AutoLootMailItem) == 'function' then hooksecurefunc('AutoLootMailItem', took) end
     if type(TakeInboxItem) == 'function' then hooksecurefunc('TakeInboxItem', took) end

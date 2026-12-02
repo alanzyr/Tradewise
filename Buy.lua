@@ -61,50 +61,72 @@ function Buy.slash(rest)
 end
 
 -- ===== finding and buying, from the addon's own window =====
--- Find looks the item up and brings the page with the cheapest auction under your price on screen. Buy then buys the
--- cheapest such auction on that page: one auction for every click, because the game only lets an addon buy from a click.
-local function me() return UnitName and UnitName('player') or nil end
+-- Find looks the item up and keeps what is at or under your price. Buy then buys from it, one step for every click,
+-- because the game only lets an addon buy from a click:
+--   an item sold auction by auction: the cheapest auction for each click
+--   a commodity (sold from one common price list): the first click asks the game for the price of all the units
+--     under your price, the second click confirms it
+Buy.found, Buy.quote = nil, nil
 
 -- cb(count, units, cost) of the auctions at or under your price, or cb(nil, reason)
 function Buy.find(id, cb)
   local max = Buy.has(id)
   if not max then cb(nil, 'That item is not on the buy list.'); return false end
   local it = TW.Prices.get(id)
-  local name = TW.info(id) or (it and it.n)
-  return TW.Scan.lookup(id, name, function(res, why)
+  Buy.found, Buy.quote = nil, nil
+  return TW.Scan.lookup(id, TW.info(id) or (it and it.n), function(res, why)
     if not res then cb(nil, why); return end
     local list, units, cost = {}, 0, 0
     for _, a in ipairs(res.list) do
-      if a[3] ~= me() and a[1] <= max then list[#list + 1] = a; units = units + a[2]; cost = cost + a[1] * a[2] end
+      if not a[3] and a[1] <= max then list[#list + 1] = a; units = units + a[2]; cost = cost + a[1] * a[2] end
     end
-    table.sort(list, function(a, b) return a[1] < b[1] end)
-    cost = math.floor(cost + 0.5)
-    if #list == 0 then cb(0, 0, 0); return end
-    if list[1][4] == res.shown then cb(#list, units, cost); return end
-    TW.Scan.lookup(id, name, function(again, why2)
-      if again then cb(#list, units, cost) else cb(nil, why2) end
-    end, list[1][4])
+    Buy.found = { id = id, commodity = res.commodity, list = list, units = units, cost = math.floor(cost + 0.5) }
+    cb(#list, units, Buy.found.cost)
   end)
 end
 
--- Buys the cheapest auction of the item at or under your price on the page the game shows. Call it from a click.
--- Returns true, units, price paid; or false and why.
+-- One step of buying. Call it from a click. Returns true and a line to show, or false and why.
 function Buy.buy(id)
-  local max = Buy.has(id)
+  local a, f, max = C_AuctionHouse, Buy.found, Buy.has(id)
   if not max then return false, 'That item is not on the buy list.' end
-  if not TW.ahOpen or type(PlaceAuctionBid) ~= 'function' then return false, 'Open the auction house first.' end
-  local best, bestUnit, bestBuyout, bestCount
-  for i = 1, (GetNumAuctionItems('list')) or 0 do
-    local _, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemId = GetAuctionItemInfo('list', i)
-    itemId = (itemId and itemId ~= 0) and itemId or TW.itemId(GetAuctionItemLink and GetAuctionItemLink('list', i))
-    count = (count and count > 0) and count or 1
-    if itemId == id and owner ~= me() and buyout and buyout > 0 and buyout / count <= max and (not bestUnit or buyout / count < bestUnit) then
-      best, bestUnit, bestBuyout, bestCount = i, buyout / count, buyout, count
+  if not TW.ahOpen or type(a) ~= 'table' then return false, 'Open the auction house first.' end
+  if not f or f.id ~= id then return false, 'Press Find first.' end
+  if f.commodity then
+    local q = Buy.quote
+    if q and q.id == id and q.total then
+      Buy.quote = nil
+      if q.total > max * q.units + 0.5 then
+        if a.CancelCommoditiesPurchase then pcall(a.CancelCommoditiesPurchase) end
+        return false, 'The price went up to ' .. TW.money(q.total) .. ' for ' .. q.units .. ', over your limit. Press Find again.'
+      end
+      if GetMoney and GetMoney() < q.total then
+        if a.CancelCommoditiesPurchase then pcall(a.CancelCommoditiesPurchase) end
+        return false, 'You do not have ' .. TW.money(q.total) .. '.'
+      end
+      local ok, err = pcall(a.ConfirmCommoditiesPurchase, id, q.units)
+      if not ok then return false, 'The game refused the purchase: ' .. tostring(err) end
+      Buy.found = nil
+      return true, string.format('Buying %d for %s. Press Find again to see what is left.', q.units, TW.money(q.total))
     end
+    if q and q.id == id then return false, 'Still waiting for the price from the auction house. Click Buy again in a moment.' end
+    if f.units < 1 then return false, 'Nothing at or under your price. Press Find again.' end
+    local ok, err = pcall(a.StartCommoditiesPurchase, id, f.units)
+    if not ok then return false, 'The game refused: ' .. tostring(err) end
+    Buy.quote = { id = id, units = f.units }
+    return true, string.format('Asked for the price of %d. Click Buy again to confirm.', f.units)
   end
-  if not best then return false, 'Nothing at or under your price on the page shown. Press Find again.' end
-  if GetMoney and GetMoney() < bestBuyout then return false, 'You do not have ' .. TW.money(bestBuyout) .. '.' end
-  local ok, err = pcall(PlaceAuctionBid, 'list', best, bestBuyout)
+  local row = f.list[1]
+  if not row then return false, 'Nothing at or under your price is left. Press Find again.' end
+  local total = row[1]
+  if GetMoney and GetMoney() < total then return false, 'You do not have ' .. TW.money(total) .. '.' end
+  local ok, err = pcall(a.PlaceBid, row[4], total)
   if not ok then return false, 'The game refused the purchase: ' .. tostring(err) end
-  return true, bestCount, bestBuyout
+  table.remove(f.list, 1)
+  return true, string.format('Bought %d for %s. %s', row[2], TW.money(total), #f.list > 0 and 'Click Buy again for the next one.' or 'That was the last one under your price.')
 end
+
+TW.event('COMMODITY_PRICE_UPDATED', function(unit, total)
+  if Buy.quote and not Buy.quote.total then Buy.quote.total = total; TW.fire('BUYQUOTE', Buy.quote) end
+end)
+TW.event('COMMODITY_PRICE_UNAVAILABLE', function() Buy.quote = nil; TW.fire('BUYQUOTE', nil) end)
+TW.event('COMMODITY_PURCHASE_FAILED', function() Buy.quote = nil end)

@@ -18,22 +18,20 @@ local function add(tip, id)
   tip:Show()
 end
 
-local function hook(tip)
-  if not tip or not tip.HookScript then return end
-  local ok = pcall(tip.HookScript, tip, 'OnTooltipSetItem', function(self)
-    local _, link = self:GetItem()
-    add(self, TW.itemId(link))
-  end)
-  return ok
-end
-
 TW.listen('READY', function()
-  local done = hook(GameTooltip)
-  hook(ItemRefTooltip)
-  -- newer game versions hand tooltips out this way instead
-  if not done and TooltipDataProcessor and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+  if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tip, data)
-      if tip == GameTooltip or tip == ItemRefTooltip then add(tip, data and data.id) end
+      if (tip == GameTooltip or tip == ItemRefTooltip) and data and data.id then add(tip, data.id) end
     end)
+    return
+  end
+  -- older game versions: the tooltip tells through a script
+  for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
+    if tip and tip.HookScript then
+      pcall(tip.HookScript, tip, 'OnTooltipSetItem', function(self)
+        local _, link = self:GetItem()
+        add(self, TW.itemId(link))
+      end)
+    end
   end
 end)

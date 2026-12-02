@@ -1,6 +1,6 @@
 -- Tradewise: the shared table, saved data, the features that can be turned on and off, events and the slash command.
 local ADDON, TW = ...
-TW.version = '0.3.1'
+TW.version = '0.4.0'
 
 -- Every feature the player can turn off. Scanning itself is the core and is always there.
 TW.MODULES = {
@@ -102,8 +102,17 @@ end
 
 -- name, quality, vendor price and icon of an item; the game may not have them yet the first time it is asked
 function TW.info(id)
-  local name, _, quality, _, _, _, _, _, _, icon, sell = GetItemInfo(id)
-  return name, quality, sell, icon
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not get or not id then return nil end
+  local name, link, quality, _, _, _, _, stack, _, icon, sell = get(id)
+  return name, quality, sell, icon, link, stack
+end
+
+function TW.icon(id)
+  if C_Item and C_Item.GetItemIconByID then return C_Item.GetItemIconByID(id) end
+  if GetItemIcon then return GetItemIcon(id) end
+  local _, _, _, icon = TW.info(id)
+  return icon
 end
 
 -- small signals inside the addon: TW.listen('SCAN_DONE', fn), TW.fire('SCAN_DONE', ...)
@@ -130,9 +139,9 @@ end
 
 -- What the game offers for the auction house, written to chat and to the saved file so it can be read afterwards.
 function TW.probe()
-  local names = { 'QueryAuctionItems', 'GetAuctionItemInfo', 'GetAuctionItemLink', 'GetNumAuctionItems', 'CanSendAuctionQuery', 'PostAuction', 'StartAuction',
-    'PlaceAuctionBid', 'CancelAuction', 'ClickAuctionSellItemButton', 'GetAuctionSellItemInfo', 'GetOwnerAuctionItems', 'SortAuctionItems', 'GetInboxInvoiceInfo',
-    'GetItemInfo', 'GetItemInfoInstant', 'GetTradeSkillInfo', 'GetCraftInfo', 'TooltipDataProcessor', 'AuctionFrame', 'AuctionHouseFrame', 'C_AuctionHouse', 'C_Container', 'C_Item', 'C_TradeSkillUI', 'C_Timer' }
+  local names = { 'QueryAuctionItems', 'GetInboxInvoiceInfo', 'GetInboxHeaderInfo', 'GetInboxNumItems', 'TakeInboxMoney', 'TakeInboxItem', 'AutoLootMailItem', 'GetItemInfo', 'GetItemIcon', 'GetMoney',
+    'TooltipDataProcessor', 'AuctionHouseFrame', 'ItemLocation', 'ChatEdit_InsertLink', 'hooksecurefunc', 'SendAddonMessage', 'IsInGuild',
+    'C_AuctionHouse', 'C_Container', 'C_Item', 'C_TradeSkillUI', 'C_Timer', 'C_ChatInfo', 'C_Mail' }
   local p = { at = time(), has = {}, build = GetBuildInfo and { GetBuildInfo() } or nil }
   local yes, no = {}, {}
   for _, n in ipairs(names) do
@@ -145,7 +154,20 @@ function TW.probe()
     for k, v in pairs(C_AuctionHouse) do if type(v) == 'function' then p.cah[#p.cah + 1] = k end end
     table.sort(p.cah)
   end
-  if CanSendAuctionQuery then p.canQuery = { pcall(CanSendAuctionQuery) } end
+  -- the functions of the tables the addon talks to, by name
+  p.fn = {}
+  for _, t in ipairs({ 'C_TradeSkillUI', 'C_Container', 'C_ChatInfo', 'C_Mail' }) do
+    if type(_G[t]) == 'table' then
+      local l = {}
+      for k, v in pairs(_G[t]) do if type(v) == 'function' then l[#l + 1] = k end end
+      table.sort(l)
+      p.fn[t] = l
+    end
+  end
+  if type(C_Item) == 'table' then p.item = { GetItemInfo = type(C_Item.GetItemInfo), GetItemIconByID = type(C_Item.GetItemIconByID) } end
+  if type(Enum) == 'table' then p.enum = { ItemCommodityStatus = Enum.ItemCommodityStatus, AuctionHouseSortOrder = Enum.AuctionHouseSortOrder, AuctionStatus = Enum.AuctionStatus } end
+  if type(C_AuctionHouse) == 'table' and C_AuctionHouse.SupportsCopperValues then p.copper = { pcall(C_AuctionHouse.SupportsCopperValues) } end
+  p.unknownEvents = TW.unknownEvents
   TW.db.probe = p
   TW.print('In the game: ' .. table.concat(yes, ', '))
   TW.print('Not in the game: ' .. (#no > 0 and table.concat(no, ', ') or 'nothing'))
@@ -154,9 +176,14 @@ end
 
 local f = CreateFrame('Frame')
 TW.frame = f
+TW.unknownEvents = {}
 local handlers = {}
 function TW.event(name, fn)
-  if not handlers[name] then handlers[name] = {}; f:RegisterEvent(name) end
+  if not handlers[name] then
+    handlers[name] = {}
+    -- the game raises an error for an event it does not know; the addon then simply never hears it
+    if not pcall(f.RegisterEvent, f, name) then TW.unknownEvents[#TW.unknownEvents + 1] = name end
+  end
   table.insert(handlers[name], fn)
 end
 f:SetScript('OnEvent', function(_, event, ...)

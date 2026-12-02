@@ -1,13 +1,16 @@
 # Tradewise
 
 An auction house addon for WoW Forever (interface 16001), in the spirit of TradeSkillMaster but with little to set up.
-Unofficial hobby project. Version 0.3.1. **Nothing has been run in the game yet**: every part is checked only outside
-it, against a stand-in written from the Classic documentation (`node tools/test.js`, 77 checks).
+Unofficial hobby project. Version 0.4.0. Versions up to 0.3.1 were written for the Classic functions and did not work:
+`/tw probe` in the game (2 Dec 2026, build 1.60.1) showed that Forever has the modern ones (`C_AuctionHouse`,
+`C_TradeSkillUI`, `C_Item`). 0.4.0 is rewritten for those and **has not been run in the game yet**; it is checked
+outside it against a stand-in written from the public documentation of those functions (`node tools/test.js`, 82 checks).
 
 ## What it does
 
-- **Scan.** `/tw scan` or the Scan button reads every auction. One query for everything when the game allows it (about
-  every 15 minutes), otherwise page by page.
+- **Scan.** `/tw scan` or the Scan button. Every auction in one go when the game allows it (about every 15 minutes).
+  Otherwise the price list is read: per item the lowest price and how many are for sale, and the items that look like
+  a tip are then looked up one by one.
 - **Prices.** Per item: lowest buyout, market value (the average of the cheapest 30 % of the units, see `Prices.lua`),
   units for sale, and one price per day as history. Per realm and faction. From your own scans, and from guild members
   when sharing is on.
@@ -15,13 +18,15 @@ it, against a stand-in written from the Classic documentation (`node tools/test.
 - **Tips.** After a scan: units under the vendor price (certain), units far under the item's normal price (needs 4 days
   of scans), prices that rise or fall (needs 7 days).
 - **Buy list.** Items and the most you pay for one. After a scan it shows what is for sale under that. Find looks the
-  item up now; each click on Buy buys the cheapest auction under your price.
+  item up now. Buy buys: an item sold auction by auction one auction a click; a commodity in two clicks (the game
+  first gives a price for all the units under your limit, the second click confirms).
 - **Sell.** Lists what you carry. A click checks the lowest price right now and suggests one a little under it (never
-  under a floor of the normal price, never under the vendor price); Post puts it up. Always two clicks.
+  under a floor of the normal price, never under the vendor price); Post puts up the number of units you give, at a
+  price for one. Always two clicks.
 - **Auctions.** Your own auctions and which are undercut. Check prices looks each item up; each click on Cancel next
   undercut cancels one.
 - **Crafting.** Recipes of a profession are remembered when its window is open: material cost, what the result sells
-  for, profit after the 5 % cut. Enchanting too: a recipe that makes an item counts like any other, an enchant put on gear shows only its material cost.
+  for, profit after the 5 % cut. A recipe that makes no item (an enchant put on gear) shows only its material cost.
 - **Ledger.** Sales (when the gold is taken from the mailbox), purchases (buyouts, and bids won when the item is taken
   from the mailbox), deposits of posts made from the Sell tab, and your gold day by day.
 - **Sharing.** Off until turned on. Sends the prices of your scans to guild members who run Tradewise and takes theirs
@@ -51,9 +56,11 @@ The game only lets an addon buy, post or cancel from a click, so each of those i
 
 ## What is not known
 
-Everything that talks to the game is written for the Classic functions (`QueryAuctionItems`, `GetAuctionItemInfo`,
-`PostAuction` and the sell slot, `PlaceAuctionBid`, `CancelAuction`, the mailbox invoices, `GetTradeSkillInfo`,
-addon messages) and none of it is confirmed on Forever. `/tw probe` lists what the game has and saves it, and each
+Which functions the game has is known from `/tw probe`. How they answer is not: the scan, the lookups, posting,
+buying, cancelling, the mailbox invoices, the recipes and the addon messages are written from the public documentation
+of those functions. Two things are open in particular: whether the buyout of a row in the fast scan is for one unit
+or for the whole lot (the scan decides from the data, see `finishAll` in `Scan.lua`), and which functions
+`C_TradeSkillUI` has here (the next `/tw probe` lists them). `/tw probe` lists what the game has and saves it, and each
 scan saves a short report (`TradewiseDB.diag`, with the first five rows as the game returned them), so a problem can
 be read from `WTF\Account\<account>\SavedVariables\Tradewise.lua` after `/reload`.
 

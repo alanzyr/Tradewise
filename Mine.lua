@@ -3,32 +3,30 @@ local _, TW = ...
 local Mine = { live = {} }
 TW.Mine = Mine
 
--- Your auctions that are still running: { index, id, name, count, unit (price for one), other (lowest of other
--- sellers, nil when not known), checked (looked up just now), undercut }
+-- Your auctions that are still running: { auction (its id), id, name, count, unit (price for one), other (lowest of
+-- other sellers, nil when not known), checked (looked up just now), undercut }
 function Mine.rows()
-  local out = {}
-  if type(GetNumAuctionItems) ~= 'function' then return out end
-  for i = 1, (GetNumAuctionItems('owner')) or 0 do
-    local name, _, count, quality, _, _, _, _, _, buyout, _, _, _, _, _, sold, itemId = GetAuctionItemInfo('owner', i)
-    itemId = (itemId and itemId ~= 0) and itemId or TW.itemId(GetAuctionItemLink and GetAuctionItemLink('owner', i))
-    count = (count and count > 0) and count or 1
-    if itemId and sold ~= 1 and buyout and buyout > 0 then
-      local row = { index = i, id = itemId, name = name or ('Item ' .. itemId), q = quality, count = count, unit = buyout / count }
-      local live = Mine.live[itemId]
+  local out, a = {}, C_AuctionHouse
+  if type(a) ~= 'table' or not a.GetNumOwnedAuctions or not a.GetOwnedAuctionInfo then return out end
+  for i = 1, a.GetNumOwnedAuctions() or 0 do
+    local o = a.GetOwnedAuctionInfo(i)
+    local id = o and o.itemKey and o.itemKey.itemID
+    if id and (o.status or 0) == 0 and o.buyoutAmount and o.buyoutAmount > 0 then
+      local it = TW.Prices.get(id)
+      local name, q = TW.info(id)
+      local row = { auction = o.auctionID, id = id, name = name or (it and it.n) or ('Item ' .. id), q = q, count = (o.quantity and o.quantity > 0) and o.quantity or 1, unit = o.buyoutAmount }
+      local live = Mine.live[id]
       if live ~= nil then row.checked = true; row.other = live or nil
-      else
-        -- from the last scan: its lowest price may be your own auction, so it only counts when it is lower than yours
-        local it = TW.Prices.get(itemId)
-        if it and it.min < row.unit then row.other = it.min end
-      end
+      -- from the last scan: its lowest price may be your own auction, so it only counts when it is lower than yours
+      elseif it and it.min < row.unit then row.other = it.min end
       row.undercut = row.other ~= nil and row.other < row.unit
       out[#out + 1] = row
     end
   end
-  table.sort(out, function(a, b)
-    if a.undercut ~= b.undercut then return a.undercut end
-    if a.name ~= b.name then return a.name < b.name end
-    return a.index < b.index
+  table.sort(out, function(x, y)
+    if x.undercut ~= y.undercut then return x.undercut end
+    if x.name ~= y.name then return x.name < y.name end
+    return (x.auction or 0) < (y.auction or 0)
   end)
   return out
 end
@@ -53,10 +51,11 @@ end
 
 -- Cancels the first auction that is undercut. Call it from a click. Returns true and its name, or false and why.
 function Mine.cancelNext()
-  if type(CancelAuction) ~= 'function' then return false, 'This game has no function to cancel an auction with. Type /tw probe.' end
+  local a = C_AuctionHouse
+  if type(a) ~= 'table' or not a.CancelAuction then return false, 'This game has no function to cancel an auction with. Type /tw probe.' end
   for _, r in ipairs(Mine.rows()) do
-    if r.undercut and r.checked then
-      local ok, err = pcall(CancelAuction, r.index)
+    if r.undercut and r.checked and r.auction and (not a.CanCancelAuction or a.CanCancelAuction(r.auction)) then
+      local ok, err = pcall(a.CancelAuction, r.auction)
       if not ok then return false, 'The game refused: ' .. tostring(err) end
       return true, r.name
     end
@@ -64,8 +63,15 @@ function Mine.cancelNext()
   return false, 'No auction is undercut. Press Check prices first if you have not.'
 end
 
+function Mine.refresh()
+  local a = C_AuctionHouse
+  if TW.ahOpen and type(a) == 'table' and a.QueryOwnedAuctions then pcall(a.QueryOwnedAuctions, {}) end
+end
+
 TW.listen('AH', function(open)
   Mine.live = {}
-  if open and type(GetOwnerAuctionItems) == 'function' then pcall(GetOwnerAuctionItems) end
+  if open then Mine.refresh() end
 end)
-TW.event('AUCTION_OWNED_LIST_UPDATE', function() TW.fire('MINE') end)
+TW.event('OWNED_AUCTIONS_UPDATED', function() TW.fire('MINE') end)
+TW.event('AUCTION_HOUSE_AUCTION_CREATED', Mine.refresh)
+TW.event('AUCTION_CANCELED', Mine.refresh)

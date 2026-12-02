@@ -54,7 +54,7 @@ function P.store(realm, id, list, auctions, now)
   if not it then it = { h = {} }; realm.items[id] = it end
   it.mkt, it.min, it.qty, it.auc, it.t = mkt, min, qty, auctions, now
   it.lad = P.ladder(list)
-  it.from = nil
+  it.from, it.brief = nil, nil
   P.day(it, now, mkt, min, qty)
 end
 
@@ -75,6 +75,17 @@ function P.day(it, now, mkt, min, qty)
   end
   local keep = (TW.db.opt.keepDays or 30) * P.HIST
   while #h > keep do for _ = 1, P.HIST do table.remove(h, 1) end end
+end
+
+-- What a browse scan knows of an item: its lowest price and how many are for sale. The market value is then that
+-- lowest price, and the ladder says one unit at it, until a lookup of the item fills in the rest.
+function P.storeBrief(realm, id, min, qty, now)
+  local it = realm.items[id]
+  if not it then it = { h = {} }; realm.items[id] = it end
+  it.mkt, it.min, it.qty, it.auc, it.t = min, min, qty, nil, now
+  it.lad = { min, 1 }
+  it.brief, it.from = true, nil
+  P.day(it, now, min, min, qty)
 end
 
 function P.get(id) return id and TW.db and TW.realm().items[id] or nil end

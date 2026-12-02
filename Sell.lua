@@ -1,6 +1,7 @@
 -- Tradewise: selling. What you carry, a price a little under the lowest other seller, and the post itself.
 -- A post is always two clicks: the first checks the price right now, the second posts. The game only lets an addon
 -- post from a click, and this way you see the price before anything is put up.
+-- The auction house here sells by the unit: you post a number of units at a price for one.
 local _, TW = ...
 local Sell = {}
 TW.Sell = Sell
@@ -11,24 +12,25 @@ local function slotInfo(bag, slot)
   if C_Container and C_Container.GetContainerItemInfo then
     local i = C_Container.GetContainerItemInfo(bag, slot)
     if i then return i.itemID, i.stackCount or 1, i.isBound end
-    return nil
-  end
-  if GetContainerItemInfo then
-    local _, count, _, _, _, _, link, _, _, id = GetContainerItemInfo(bag, slot)
-    id = id or TW.itemId(link)
-    if id then return id, count or 1, nil end
   end
   return nil
 end
 local function numSlots(bag)
-  if C_Container and C_Container.GetContainerNumSlots then return C_Container.GetContainerNumSlots(bag) or 0 end
-  return GetContainerNumSlots and GetContainerNumSlots(bag) or 0
+  return C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag) or 0
 end
-local function pickup(bag, slot)
-  if C_Container and C_Container.PickupContainerItem then C_Container.PickupContainerItem(bag, slot) else PickupContainerItem(bag, slot) end
+local function location(bag, slot)
+  return ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(bag, slot) or nil
 end
 
--- What is in the bags and not bound to you: { id, count, bag, slot (of the largest stack), stack (its size) } per item.
+-- the smallest step of a price: copper where the auction house takes copper, otherwise silver
+function Sell.step()
+  local a = C_AuctionHouse
+  if a and a.SupportsCopperValues and not a.SupportsCopperValues() then return 100 end
+  return 1
+end
+local function round(price) local s = Sell.step(); return math.max(s, math.floor(price / s) * s) end
+
+-- What is in the bags and not bound to you: { id, count, bag, slot (of the largest stack) } per item.
 function Sell.bags()
   local by, out = {}, {}
   for bag = 0, 4 do
@@ -50,12 +52,13 @@ function Sell.price(id, live)
   local opt, it = TW.db.opt, TW.Prices.get(id)
   local normal = it and (TW.Prices.average(it, 1, 14) or it.mkt) or nil
   local _, _, vendor = TW.info(id)
+  local under = math.max(opt.undercut, Sell.step())
   local price, why
   local other = live and live.other or (not live and it and it.min) or nil
   if live and live.mine and (not live.other or live.mine <= live.other) then
     price, why = live.mine, 'you are already the cheapest: your own price'
   elseif other then
-    price, why = other - opt.undercut, TW.moneyText(opt.undercut) .. ' under the lowest'
+    price, why = other - under, TW.moneyText(under) .. ' under the lowest'
   elseif normal then
     price, why = normal, 'nobody else sells it: its normal price'
   elseif vendor and vendor > 0 then
@@ -65,41 +68,63 @@ function Sell.price(id, live)
     local floor = normal * opt.floorPct / 100
     if price < floor then price, why = floor, 'the lowest is far under normal: ' .. opt.floorPct .. ' % of the normal price' end
   end
-  if vendor and vendor > 0 and price <= vendor then price, why = vendor + 1, 'never under the vendor price' end
-  return math.max(1, math.floor(price + 0.5)), why
+  if vendor and vendor > 0 and price <= vendor then price, why = vendor + Sell.step(), 'never under the vendor price' end
+  return round(price + 0.5), why
 end
 
--- Posts `stacks` stacks of `size` at `unit` copper each. Must be called from a click. Returns true, or false and why.
-function Sell.post(id, size, stacks, unit, duration)
-  if not TW.ahOpen then return false, 'Open the auction house first.' end
-  if type(PostAuction) ~= 'function' and type(StartAuction) ~= 'function' then return false, 'This game has no function to post an auction with. Type /tw probe.' end
-  if type(ClickAuctionSellItemButton) ~= 'function' then return false, 'This game has no auction sell slot for addons. Type /tw probe.' end
-  local e
-  for _, b in ipairs(Sell.bags()) do if b.id == id then e = b end end
-  if not e then return false, 'You do not carry that item.' end
-  if size < 1 or stacks < 1 or size * stacks > e.count then return false, 'You carry ' .. e.count .. ', not ' .. (size * stacks) .. '.' end
-  local buyout = math.floor(unit * size + 0.5)
-  local bid = math.max(1, math.floor(buyout * TW.db.opt.bidPct / 100))
-  ClearCursor()
-  pickup(e.bag, e.slot)
-  ClickAuctionSellItemButton()
-  ClearCursor()
-  if GetAuctionSellItemInfo and not GetAuctionSellItemInfo() then return false, 'The item did not go into the sell slot. Open the Auctions tab of the auction house and try again.' end
-  local dep = Sell.deposit(duration, size, stacks)
-  local ok, err
-  if PostAuction then ok, err = pcall(PostAuction, bid, buyout, duration, size, stacks)
-  else ok, err = pcall(StartAuction, bid, buyout, duration) end
-  if not ok then return false, 'The game refused the post: ' .. tostring(err) end
-  if dep and dep > 0 and TW.Ledger then TW.Ledger.fee(id, (TW.info(id)), dep) end
-  TW.db.lastPost = { at = time(), id = id, size = size, stacks = stacks, unit = unit, duration = duration, api = PostAuction and 'PostAuction' or 'StartAuction' }
-  return true
-end
-
--- the deposit the game asks for, when it tells (the item must be in the sell slot for the old function)
-function Sell.deposit(duration, size, stacks)
-  if GetAuctionDeposit then
-    local ok, d = pcall(GetAuctionDeposit, duration, 1, 1, size, stacks)
-    if ok and type(d) == 'number' then return d end
-  end
+-- is the item sold like a commodity (one price list for all sellers) or auction by auction? nil when the game does not say
+function Sell.commodity(id)
+  local a = C_AuctionHouse
+  if not a or not a.GetItemCommodityStatus then return nil end
+  local st = a.GetItemCommodityStatus(id)
+  local E = Enum and Enum.ItemCommodityStatus
+  if st == (E and E.Commodity or 2) then return true end
+  if st == (E and E.Item or 1) then return false end
   return nil
+end
+
+local function carried(id)
+  for _, b in ipairs(Sell.bags()) do if b.id == id then return b end end
+end
+
+-- the deposit the game asks for, or nil when it does not tell
+function Sell.deposit(id, qty, duration)
+  local a, e = C_AuctionHouse, carried(id)
+  if not a or not e then return nil end
+  local ok, d
+  if Sell.commodity(id) and a.CalculateCommodityDeposit then ok, d = pcall(a.CalculateCommodityDeposit, id, duration, qty)
+  elseif a.CalculateItemDeposit then
+    local loc = location(e.bag, e.slot)
+    if loc then ok, d = pcall(a.CalculateItemDeposit, loc, duration, qty) end
+  end
+  if ok and type(d) == 'number' then return d end
+  return nil
+end
+
+-- Posts `qty` units at `unit` copper each. Must be called from a click. Returns true, or false and why.
+function Sell.post(id, qty, unit, duration)
+  local a = C_AuctionHouse
+  if not TW.ahOpen then return false, 'Open the auction house first.' end
+  if type(a) ~= 'table' or not a.PostItem or not a.PostCommodity then return false, 'This game has no function to post an auction with. Type /tw probe.' end
+  local e = carried(id)
+  if not e then return false, 'You do not carry that item.' end
+  if qty < 1 or qty > e.count then return false, 'You carry ' .. e.count .. ', not ' .. qty .. '.' end
+  local loc = location(e.bag, e.slot)
+  if not loc then return false, 'The game could not point at the item in your bags.' end
+  unit = round(unit)
+  local commodity = Sell.commodity(id)
+  local dep = Sell.deposit(id, qty, duration)
+  local ok, confirm
+  if commodity then
+    ok, confirm = pcall(a.PostCommodity, loc, duration, qty, unit)
+    if ok and confirm and a.ConfirmPostCommodity then ok = pcall(a.ConfirmPostCommodity, loc, duration, qty, unit) end
+  else
+    local bid = round(unit * TW.db.opt.bidPct / 100)
+    ok, confirm = pcall(a.PostItem, loc, duration, qty, bid, unit)
+    if ok and confirm and a.ConfirmPostItem then ok = pcall(a.ConfirmPostItem, loc, duration, qty, bid, unit) end
+  end
+  if not ok then return false, 'The game refused the post: ' .. tostring(confirm) end
+  if dep and dep > 0 and TW.Ledger then TW.Ledger.fee(id, (TW.info(id)), dep) end
+  TW.db.lastPost = { at = time(), id = id, qty = qty, unit = unit, duration = duration, commodity = commodity, confirm = confirm }
+  return true
 end

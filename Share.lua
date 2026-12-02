@@ -27,7 +27,7 @@ function Share.broadcast()
   local t, buf, n = realm.lastScan, {}, 0
   Share.queue = {}
   for id, it in pairs(realm.items) do
-    if it.t == t and not it.from then
+    if it.t and it.t >= t and not it.from then
       buf[#buf + 1] = id .. ',' .. math.floor(it.min + 0.5) .. ',' .. it.mkt .. ',' .. it.qty
       n = n + 1
       if #buf == PER_MESSAGE then Share.queue[#Share.queue + 1] = 'P1;' .. t .. ';' .. table.concat(buf, ';'); buf = {} end

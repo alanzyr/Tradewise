@@ -64,7 +64,7 @@ function T.build()
   if not TW.on('tips') then return out, 0 end
   local realm = TW.realm()
   for id, it in pairs(realm.items) do
-    if it.t == realm.lastScan and it.lad then
+    if it.t and it.t >= realm.lastScan and it.lad then
       local name, _, sell = TW.info(id)
       if not name then waiting = waiting + 1 else addVendor(out, id, it, sell) end
       addDeal(out, id, it)
@@ -76,6 +76,27 @@ function T.build()
     return math.abs(a.change or 0) > math.abs(b.change or 0)
   end)
   return out, waiting
+end
+
+-- The items of the last scan that look like a tip going by their lowest price alone, the largest gap first. A browse
+-- scan knows no more than that price, so these are looked up one by one to learn how many units there are.
+function T.candidates(limit)
+  local out, realm = {}, TW.realm()
+  local deal = 1 - TW.db.opt.dealPct / 100
+  for id, it in pairs(realm.items) do
+    if it.brief and it.t and it.t >= realm.lastScan then
+      local _, _, sell = TW.info(id)
+      local gap = 0
+      if sell and sell > it.min then gap = sell - it.min end
+      local normal, days = TW.Prices.average(it, 1, 14)
+      if normal and days >= T.DEAL_DAYS and it.min <= normal * deal and normal - it.min > gap then gap = normal - it.min end
+      if gap > 0 then out[#out + 1] = { id, gap * math.min(it.qty or 1, 20) } end
+    end
+  end
+  table.sort(out, function(a, b) return a[2] > b[2] end)
+  local ids = {}
+  for i = 1, math.min(limit or 40, #out) do ids[i] = out[i][1] end
+  return ids
 end
 
 T.KIND = { vendor = '|cff40ff40Vendor|r', deal = '|cffffd100Deal|r', rising = '|cff66ccffRising|r', falling = '|cffff7070Falling|r' }

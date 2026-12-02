@@ -2,7 +2,7 @@
 ## Title: Tradewise
 ## Notes: Scans the auction house, remembers prices and points out what is worth buying. Sells with an undercut, keeps a buy list, shows crafting profit and a ledger. Every feature can be turned off. Type /tw
 ## Author: alanzyr
-## Version: 0.3.1
+## Version: 0.4.0
 ## SavedVariables: TradewiseDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 
