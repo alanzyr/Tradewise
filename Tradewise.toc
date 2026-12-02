@@ -1,0 +1,21 @@
+## Interface: 16001
+## Title: Tradewise
+## Notes: Scans the auction house, remembers prices and points out what is worth buying. Sells with an undercut, keeps a buy list, shows crafting profit and a ledger. Every feature can be turned off. Type /tw
+## Author: alanzyr
+## Version: 0.3.1
+## SavedVariables: TradewiseDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_01
+
+Core.lua
+Prices.lua
+Scan.lua
+Tips.lua
+Sell.lua
+Buy.lua
+Craft.lua
+Ledger.lua
+Mine.lua
+Share.lua
+Tooltip.lua
+UI.lua
+Minimap.lua
