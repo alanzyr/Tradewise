@@ -79,6 +79,7 @@ local function event(...) PENDING[#PENDING + 1] = { ... } end
 C_AuctionHouse = {
   IsThrottledMessageSystemReady = function() return true end,
   SupportsCopperValues = function() return COPPER end,
+  GetItemKeyFromItem = function(loc) return { itemID = BAGS[loc.bag][loc.slot][1], itemLevel = 60, itemSuffix = 0 } end,
   MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
   GetItemCommodityStatus = function(id) return ITEMS[id] and (ITEMS[id][4] and 2 or 1) or 0 end,
   -- everything at once
@@ -95,7 +96,7 @@ C_AuctionHouse = {
     local by, order = {}, {}
     for _, a in ipairs(AUCTIONS) do
       local g = by[a[1]]
-      if not g then g = { itemKey = { itemID = a[1] }, minPrice = a[3], totalQuantity = 0 }; by[a[1]] = g; order[#order + 1] = g end
+      if not g then g = { itemKey = { itemID = a[1], itemLevel = 7 }, minPrice = a[3], totalQuantity = 0 }; by[a[1]] = g; order[#order + 1] = g end
       if a[3] < g.minPrice then g.minPrice = a[3] end
       g.totalQuantity = g.totalQuantity + a[2]
     end
@@ -114,6 +115,7 @@ C_AuctionHouse = {
   -- one item
   SendSearchQuery = function(key)
     QUERIES = QUERIES + 1
+    LASTKEY = key
     if ITEMS[key.itemID] and ITEMS[key.itemID][4] then event('COMMODITY_SEARCH_RESULTS_UPDATED', key.itemID) else event('ITEM_SEARCH_RESULTS_UPDATED', key) end
   end,
   GetNumCommoditySearchResults = function(id) return #of(id) end,

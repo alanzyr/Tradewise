@@ -1,6 +1,6 @@
 -- Tradewise: the shared table, saved data, the features that can be turned on and off, events and the slash command.
 local ADDON, TW = ...
-TW.version = '0.4.0'
+TW.version = '0.4.1'
 
 -- Every feature the player can turn off. Scanning itself is the core and is always there.
 TW.MODULES = {

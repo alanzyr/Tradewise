@@ -87,6 +87,16 @@ local function carried(id)
   for _, b in ipairs(Sell.bags()) do if b.id == id then return b end end
 end
 
+-- the game's key for the item you carry: gear comes in variants, and the key says which one
+function Sell.key(id)
+  local a, e = C_AuctionHouse, carried(id)
+  if not a or not a.GetItemKeyFromItem or not e then return nil end
+  local loc = location(e.bag, e.slot)
+  local ok, key = pcall(a.GetItemKeyFromItem, loc)
+  if ok and type(key) == 'table' and key.itemID == id then return key end
+  return nil
+end
+
 -- the deposit the game asks for, or nil when it does not tell
 function Sell.deposit(id, qty, duration)
   local a, e = C_AuctionHouse, carried(id)

@@ -43,6 +43,7 @@ ok('no answer to the fast scan: the price list is read instead, to its end', TW.
 local sword = realm.items[400]
 ok('the price list gives the lowest price and how many', sword.min == 5000000 and sword.qty == 2 and sword.brief == true, sword.min)
 local gem = realm.items[100]
+ok('the lookup asks with the key the price list gave', LASTKEY and LASTKEY.itemID == 100 and LASTKEY.itemLevel == 7 and TW.db.diag.refinedOk == 1)
 ok('what looks like a tip is looked up: every unit is known', TW.db.diag.refined == 1 and gem.brief == nil and gem.min == 100 and gem.qty == 50 and #gem.lad == 2 and gem.lad[2] == 50, gem.qty)
 local tips = TW.Tips.build()
 ok('day 1: a vendor tip, and nothing else', #tips == 1 and tips[1].kind == 'vendor' and tips[1].units == 50 and tips[1].cost == 5000 and tips[1].profit == 20000, #tips)
@@ -275,6 +276,7 @@ local row = TW.ui.sellList.rows[1]
 ok('sell list: the most valuable first', rawget(row, 'd') and row.d.id == 200, rawget(row, 'd') and row.d.id)
 row.scripts.OnClick(row, 'LeftButton')
 run(10)
+ok('sell tab: the lookup asks with the key of the item you carry', LASTKEY.itemLevel == 60)
 ok('sell tab: a click checks the price and fills it in', TW.ui.sell.id == 200 and TW.ui.sell.price:GetText() == '29g' and TW.ui.sell.qty:GetText() == '25', TW.ui.sell.price:GetText())
 local posts = #POSTS
 TW.ui.sell.post.scripts.OnClick(TW.ui.sell.post)
@@ -288,6 +290,14 @@ TW.ui.showTab('sell')
 TW.setModule('sell', false)
 ok('Sell off takes the Sell and Auctions tabs away', TW.ui.tab == 'prices' and not TW.ui.tabs.sell:IsShown() and not TW.ui.tabs.mine:IsShown())
 TW.setModule('sell', true)
+
+-- a fast scan that stays silent twice is not tried a third time
+TW.db.allSilent, TW.db.lastAll = 0, 0
+CAN_ALL = false
+for _ = 1, 2 do TW.db.lastAll = 0; TW.Scan.start(); run(120) end
+TW.db.lastAll = 0; TW.Scan.start(); run(1)
+ok('the fast scan is given up after two silent tries', TW.db.allSilent == 2 and TW.Scan.state ~= 'waitAll', TW.db.allSilent)
+run(120)
 
 -- closing the auction house ends a scan
 TW.Scan.start()

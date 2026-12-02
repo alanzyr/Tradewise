@@ -424,7 +424,7 @@ local function selectSell(d)
     TW.Scan.lookup(id, d.name, function(res, why)
       if U.sell.id ~= id then return end
       if res then sellPrice(res) else U.sell.info:SetText('The price could not be checked: ' .. tostring(why)) end
-    end)
+    end, TW.Sell.key(id))
   end
 end
 
@@ -564,8 +564,8 @@ local function buildSettings(page)
   h2:SetPoint('TOPLEFT', page, 'TOPLEFT', X, -6)
   local opt = TW.db.opt
   y = -24
-  check(page, X, y, 'Fast scan when the game allows it', 'One query for the whole auction house, about every 15 minutes. Otherwise the scan goes page by page, which takes longer.',
-    function() return opt.fastScan end, function(v) opt.fastScan = v end)
+  check(page, X, y, 'Fast scan when the game allows it', 'Every auction in one go, about every 15 minutes. Otherwise the price list is read, which takes several minutes. Given up after two tries without an answer; ticking this again tries anew.',
+    function() return opt.fastScan end, function(v) opt.fastScan = v; if v then TW.db.allSilent = 0 end end)
   y = y - 26
   check(page, X, y, 'Show how old a price is in the tooltip', nil, function() return opt.tipAge end, function(v) opt.tipAge = v end)
   y = y - 34

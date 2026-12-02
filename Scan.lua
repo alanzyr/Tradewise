@@ -5,11 +5,11 @@
 --           After it, the items that look like a tip are looked up one by one, so the tips know how many units there are.
 -- And one item at a time (lookup): every auction of it, which is what selling, buying and the undercut check need.
 local _, TW = ...
-local S = { state = 'idle', byAuction = {} }
+local S = { state = 'idle', byAuction = {}, keys = {} }
 TW.Scan = S
 
 local CHUNK = 2000           -- rows read per frame in an "all" scan, so the game does not freeze
-local ALL_WAIT, WAIT = 25, 12
+local ALL_WAIT, WAIT = 45, 12
 local ALL_EVERY = 15 * 60
 local REFINE_MAX = 40        -- lookups after a browse scan
 
@@ -71,8 +71,8 @@ local function finishJob()
 end
 
 -- starts the search for one item; quiet = part of a scan, not a lookup of its own
-search = function(id, cb, quiet)
-  job = { id = id, cb = cb, quiet = quiet, more = 0 }
+search = function(id, cb, quiet, key)
+  job = { id = id, cb = cb, quiet = quiet, more = 0, ask = key or S.keys[id] }
   tries = 0
   S.state = 'sendSearch'
 end
@@ -92,12 +92,13 @@ local function readSearch()
 end
 
 -- Looks one item up. cb gets { min, other (lowest of other sellers), mine (your lowest), units, auctions, commodity,
--- list (each { price for one, units, yours, auction id }) } or nil and the reason.
-function S.lookup(id, name, cb)
+-- list (each { price for one, units, yours, auction id }) } or nil and the reason. key: the game's item key when the
+-- caller has it (gear comes in variants; without a key the one the price list gave is used, else the bare item).
+function S.lookup(id, name, cb, key)
   local ok, why = S.can()
   if not ok then cb(nil, why); return false end
   startAt = GetTime()
-  search(id, cb, false)
+  search(id, cb, false, key)
   progress('checking ' .. (name or ('item ' .. id)), 0)
   TW.fire('SCAN_START')
   return true
@@ -113,10 +114,10 @@ local function refine()
     i = i + 1
     if i > #ids then finishScan(); return end
     progress(string.format('checking tip %d of %d', i, #ids), i / #ids)
-    search(ids[i], function() if S.state ~= 'idle' then nextOne() end end, true)
+    search(ids[i], function(res) if res and res.auctions > 0 then S.diag.refinedOk = S.diag.refinedOk + 1 end; if S.state ~= 'idle' then nextOne() end end, true)
   end
   S.state = 'refine'
-  S.diag.refined = #ids
+  S.diag.refined, S.diag.refinedOk = #ids, 0
   nextOne()
 end
 
@@ -195,14 +196,15 @@ local function finishBrowse()
     local id = r.itemKey and r.itemKey.itemID
     if id and r.minPrice and r.minPrice > 0 then
       local e = by[id]
-      if not e then e = { min = r.minPrice, qty = 0 }; by[id] = e end
-      if r.minPrice < e.min then e.min = r.minPrice end
+      if not e then e = { min = r.minPrice, qty = 0, key = r.itemKey }; by[id] = e end
+      if r.minPrice < e.min then e.min, e.key = r.minPrice, r.itemKey end
       e.qty = e.qty + ((r.totalQuantity and r.totalQuantity > 0) and r.totalQuantity or 1)
     end
   end
   local items = 0
-  for id, e in pairs(by) do TW.Prices.storeBrief(realm, id, e.min, e.qty, scanTime); items = items + 1 end
-  S.diag.items, S.diag.entries = items, #results
+  S.keys = {}
+  for id, e in pairs(by) do TW.Prices.storeBrief(realm, id, e.min, e.qty, scanTime); S.keys[id] = e.key; items = items + 1 end
+  S.diag.items, S.diag.entries, S.diag.listSecs = items, #results, math.floor(GetTime() - startAt + 0.5)
   local first = results[1]
   if first then S.diag.rows[1] = { itemID = first.itemKey and first.itemKey.itemID, minPrice = first.minPrice, totalQuantity = first.totalQuantity } end
   realm.lastScan = scanTime          -- the tips look at what this scan saw
@@ -222,7 +224,8 @@ local function onUpdate()
   if not TW.ahOpen then S.stop('ended: the auction house was closed'); return end
   if S.state == 'waitAll' then
     if now - sentAt > ALL_WAIT then
-      TW.print('The fast scan got no answer (the game allows it about every 15 minutes). Reading the price list instead.')
+      TW.db.allSilent = (TW.db.allSilent or 0) + 1
+      TW.print('The fast scan got no answer' .. (TW.db.allSilent >= 2 and ' again, so it is not tried any more' or ' (the game allows it about every 15 minutes)') .. '. Reading the price list instead.')
       startBrowse()
     end
   elseif S.state == 'readAll' then readAllChunk()
@@ -242,7 +245,7 @@ local function onUpdate()
     end
   elseif S.state == 'sendSearch' then
     if ready() then
-      a.SendSearchQuery(a.MakeItemKey(job.id), sorts(), false)
+      a.SendSearchQuery(job.ask or a.MakeItemKey(job.id), sorts(), false)
       sentAt, S.state = now, 'waitSearch'
     end
   elseif S.state == 'waitSearch' then
@@ -261,6 +264,7 @@ end
 
 TW.event('REPLICATE_ITEM_LIST_UPDATE', function()
   if S.state ~= 'waitAll' then return end
+  TW.db.allSilent = 0
   rows = AH().GetNumReplicateItems() or 0
   cursor = 0
   if rows == 0 then startBrowse() else S.state = 'readAll' end
@@ -299,7 +303,7 @@ function S.start()
   S.diag = { at = scanTime, rows = {}, auctions = 0 }
   TW.fire('SCAN_START')
   local a = AH()
-  if TW.db.opt.fastScan and a.ReplicateItems and a.GetNumReplicateItems and scanTime - (TW.db.lastAll or 0) >= ALL_EVERY then
+  if TW.db.opt.fastScan and a.ReplicateItems and a.GetNumReplicateItems and (TW.db.allSilent or 0) < 2 and scanTime - (TW.db.lastAll or 0) >= ALL_EVERY then
     TW.db.lastAll = scanTime
     S.diag.mode = 'all'
     a.ReplicateItems()
