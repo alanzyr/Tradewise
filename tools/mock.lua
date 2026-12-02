@@ -33,6 +33,7 @@ UISpecialFrames, SlashCmdList = {}, {}
 ITEM_QUALITY_COLORS = { [0] = { r = .6, g = .6, b = .6 }, { r = 1, g = 1, b = 1 }, { r = .1, g = 1, b = 0 }, { r = 0, g = .4, b = 1 } }
 Enum = { ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }, AuctionHouseSortOrder = { Price = 0 }, TooltipDataType = { Item = 0 } }
 TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) TIPFN = fn end }
+function date() return '' end
 function GetRealmName() return 'Testrealm' end
 function UnitFactionGroup() return 'Alliance' end
 function UnitName() return 'Me' end

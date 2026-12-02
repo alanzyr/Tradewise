@@ -112,7 +112,14 @@ function Sell.deposit(id, qty, duration)
 end
 
 -- Posts `qty` units at `unit` copper each. Must be called from a click. Returns true, or false and why.
+local post
 function Sell.post(id, qty, unit, duration)
+  local ok, why = post(id, qty, unit, duration)
+  TW.log('post', id, 'qty', qty, 'unit', unit, 'duration', duration, 'commodity', Sell.commodity(id), '->', ok, why)
+  return ok, why
+end
+
+post = function(id, qty, unit, duration)
   local a = C_AuctionHouse
   if not TW.ahOpen then return false, 'Open the auction house first.' end
   if type(a) ~= 'table' or not a.PostItem or not a.PostCommodity then return false, 'This game has no function to post an auction with. Type /tw probe.' end
@@ -133,6 +140,7 @@ function Sell.post(id, qty, unit, duration)
     ok, confirm = pcall(a.PostItem, loc, duration, qty, bid, unit)
     if ok and confirm and a.ConfirmPostItem then ok = pcall(a.ConfirmPostItem, loc, duration, qty, bid, unit) end
   end
+  TW.log('post call', commodity and 'PostCommodity' or 'PostItem', loc, 'returned', ok, confirm, 'sellable', a.IsSellItemValid and select(2, pcall(a.IsSellItemValid, loc, false)))
   if not ok then return false, 'The game refused the post: ' .. tostring(confirm) end
   if dep and dep > 0 and TW.Ledger then TW.Ledger.fee(id, (TW.info(id)), dep) end
   TW.db.lastPost = { at = time(), id = id, qty = qty, unit = unit, duration = duration, commodity = commodity, confirm = confirm }

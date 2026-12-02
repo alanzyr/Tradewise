@@ -86,7 +86,14 @@ function Buy.find(id, cb)
 end
 
 -- One step of buying. Call it from a click. Returns true and a line to show, or false and why.
+local buy
 function Buy.buy(id)
+  local ok, text = buy(id)
+  TW.log('buy', id, '->', ok, text)
+  return ok, text
+end
+
+buy = function(id)
   local a, f, max = C_AuctionHouse, Buy.found, Buy.has(id)
   if not max then return false, 'That item is not on the buy list.' end
   if not TW.ahOpen or type(a) ~= 'table' then return false, 'Open the auction house first.' end

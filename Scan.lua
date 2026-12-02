@@ -65,6 +65,7 @@ local function finishJob()
     copy[i] = { r[1], r[2] }
   end
   if #copy > 0 then TW.Prices.store(TW.realm(), j.id, copy, res.auctions, time()) end
+  if not j.quiet then TW.log('lookup done', j.id, 'commodity', j.commodity, 'auctions', res.auctions, 'units', res.units, 'min', res.min, 'other', res.other, 'mine', res.mine) end
   job = nil
   if not j.quiet then S.state = 'idle'; progress('done', 1); TW.fire('SCAN_END') end
   j.cb(res)
@@ -96,7 +97,7 @@ end
 -- caller has it (gear comes in variants; without a key the one the price list gave is used, else the bare item).
 function S.lookup(id, name, cb, key)
   local ok, why = S.can()
-  if not ok then cb(nil, why); return false end
+  if not ok then TW.log('lookup refused', id, why); cb(nil, why); return false end
   startAt = GetTime()
   search(id, cb, false, key)
   progress('checking ' .. (name or ('item ' .. id)), 0)
@@ -245,6 +246,7 @@ local function onUpdate()
     end
   elseif S.state == 'sendSearch' then
     if ready() then
+      if not job.quiet then TW.log('lookup ask', job.id, job.ask or 'bare key', 'status', a.GetItemCommodityStatus and a.GetItemCommodityStatus(job.id)) end
       a.SendSearchQuery(job.ask or a.MakeItemKey(job.id), sorts(), false)
       sentAt, S.state = now, 'waitSearch'
     end
@@ -253,7 +255,7 @@ local function onUpdate()
       tries = tries + 1
       if tries > 2 then
         local j = job
-        if j.quiet then job = nil; S.state = 'refine'; j.cb(nil) else S.stop('ended: the auction house did not answer') end
+        if j.quiet then job = nil; S.state = 'refine'; j.cb(nil) else TW.log('lookup: no answer', j.id); S.stop('ended: the auction house did not answer') end
         return
       end
       S.state = 'sendSearch'
@@ -279,9 +281,11 @@ end
 TW.event('AUCTION_HOUSE_BROWSE_RESULTS_UPDATED', function() browseAnswer() end)
 TW.event('AUCTION_HOUSE_BROWSE_RESULTS_ADDED', browseAnswer)
 TW.event('COMMODITY_SEARCH_RESULTS_UPDATED', function(itemID)
+  if job and not job.quiet then TW.log('event commodity results', itemID, 'state', S.state) end
   if job and S.state == 'waitSearch' and itemID == job.id then job.commodity = true; S.state = 'readSearch' end
 end)
 TW.event('ITEM_SEARCH_RESULTS_UPDATED', function(itemKey)
+  if job and not job.quiet then TW.log('event item results', itemKey, 'state', S.state) end
   if job and S.state == 'waitSearch' and type(itemKey) == 'table' and itemKey.itemID == job.id then job.commodity, job.key = false, itemKey; S.state = 'readSearch' end
 end)
 

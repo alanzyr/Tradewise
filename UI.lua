@@ -415,6 +415,7 @@ local function selectSell(d)
   U.sellList.selected = s.id
   U.sellList.draw()
   if not d then s.name:SetText('Click an item in the list to sell it.'); s.info:SetText(''); s.total:SetText(''); return end
+  TW.log('sell tab: chose', d.id, d.name, 'carried', d.count, 'ah open', TW.ahOpen)
   s.name:SetText(d.name)
   s.qty:SetText(tostring(d.count))
   sellPrice(nil)
@@ -459,7 +460,7 @@ local function buildSell(page)
   s.total:SetPoint('BOTTOMLEFT', page, 'BOTTOMLEFT', 4, 24)
   s.post = button(page, 'Post', 90, function()
     local unit, qty = sellTotal()
-    if not unit then TW.print('Choose an item and give a price and how many.'); return end
+    if not unit then TW.log('post button: boxes not complete', s.id, s.price:GetText(), s.qty:GetText()); TW.print('Choose an item and give a price and how many.'); return end
     local ok, why = TW.Sell.post(s.id, qty, unit, TW.db.opt.duration)
     if ok then TW.print(string.format('Posted %d %s at %s each.', qty, s.name:GetText() or '', TW.money(unit)))
     else TW.print(why) end
@@ -629,7 +630,9 @@ function U.refresh()
     U.buyList.set(rows, 'The buy list is empty.')
   elseif U.tab == 'sell' then
     U.sell.dur:SetText(TW.Sell.DURATION[TW.db.opt.duration])
-    U.sellList.set(sellData(), 'Nothing in your bags that can be sold.')
+    local sd = sellData()
+    if U.sellLogged ~= #sd then U.sellLogged = #sd; TW.log('sell tab: lists', #sd, 'items') end
+    U.sellList.set(sd, 'Nothing in your bags that can be sold.')
   elseif U.tab == 'mine' then
     local rows, under = mineData(), 0
     for _, r in ipairs(rows) do if r.undercut then under = under + 1 end end

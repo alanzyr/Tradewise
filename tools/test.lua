@@ -313,6 +313,8 @@ ok('without the scan functions the scan says so', TW.Scan.start() == false and C
 ok('and the other parts stay quiet', #TW.Mine.rows() == 0 and TW.Sell.post(200, 1, 1, 1) == false)
 C_AuctionHouse = keep
 
+local logged = table.concat(TW.db.log, '\n')
+ok('the saved log tells what was asked and what came back', logged:find('lookup ask 200', 1, true) and logged:find('lookup done 200', 1, true) and logged:find('post 200 qty', 1, true) and logged:find('PostCommodity', 1, true) and #TW.db.log <= 80, #TW.db.log)
 TW.Prices.wipe()
 ok('forgetting the prices empties the realm', TW.Prices.count() == 0)
 print(fails == 0 and ('all ' .. n .. ' checks passed') or (fails .. ' of ' .. n .. ' checks FAILED'))

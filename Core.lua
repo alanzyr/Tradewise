@@ -1,6 +1,6 @@
 -- Tradewise: the shared table, saved data, the features that can be turned on and off, events and the slash command.
 local ADDON, TW = ...
-TW.version = '0.4.1'
+TW.version = '0.4.2'
 
 -- Every feature the player can turn off. Scanning itself is the core and is always there.
 TW.MODULES = {
@@ -79,6 +79,26 @@ function TW.ago(t)
   return math.floor(d / 86400 + 0.5) .. ' days ago'
 end
 
+-- a line for the log in the saved file: what was asked of the game and what came back
+function TW.log(...)
+  if not TW.db then return end
+  local l = TW.db.log
+  if not l then l = {}; TW.db.log = l end
+  local parts = { ... }
+  for i = 1, #parts do
+    local v = parts[i]
+    if type(v) == 'table' then
+      local t = {}
+      for k, x in pairs(v) do if type(x) ~= 'table' then t[#t + 1] = tostring(k) .. '=' .. tostring(x) end end
+      table.sort(t)
+      v = '{' .. table.concat(t, ',') .. '}'
+    end
+    parts[i] = tostring(v)
+  end
+  l[#l + 1] = date and date('%H:%M:%S ') .. table.concat(parts, ' ') or table.concat(parts, ' ')
+  while #l > 80 do table.remove(l, 1) end
+end
+
 function TW.today() return math.floor(time() / 86400) end
 
 function TW.on(key) return TW.db and TW.db.modules[key] and true or false end
@@ -133,6 +153,8 @@ local function initDB()
   db.opt = db.opt or {}
   for k, v in pairs(DEFAULT_OPT) do if db.opt[k] == nil then db.opt[k] = v end end
   db.realms = db.realms or {}
+  db.log = db.log or {}
+  db.log[#db.log + 1] = '--- loaded ' .. TW.version
   db.recipes = db.recipes or {}
   TW.db = db
 end

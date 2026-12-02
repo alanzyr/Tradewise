@@ -56,6 +56,7 @@ function Mine.cancelNext()
   for _, r in ipairs(Mine.rows()) do
     if r.undercut and r.checked and r.auction and (not a.CanCancelAuction or a.CanCancelAuction(r.auction)) then
       local ok, err = pcall(a.CancelAuction, r.auction)
+      TW.log('cancel', r.auction, r.id, '->', ok, err)
       if not ok then return false, 'The game refused: ' .. tostring(err) end
       return true, r.name
     end
