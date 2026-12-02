@@ -246,7 +246,7 @@ local function onUpdate()
     end
   elseif S.state == 'sendSearch' then
     if ready() then
-      if not job.quiet then TW.log('lookup ask', job.id, job.ask or 'bare key', 'status', a.GetItemCommodityStatus and a.GetItemCommodityStatus(job.id)) end
+      if not job.quiet then TW.log('lookup ask', job.id, job.ask or 'bare key') end
       a.SendSearchQuery(job.ask or a.MakeItemKey(job.id), sorts(), false)
       sentAt, S.state = now, 'waitSearch'
     end
@@ -321,5 +321,8 @@ end
 
 TW.listen('READY', function()
   local ticker = CreateFrame('Frame')
-  ticker:SetScript('OnUpdate', onUpdate)
+  ticker:SetScript('OnUpdate', function()
+    if S.state == 'idle' then return end
+    if not TW.call(onUpdate) then S.stop('ended: an error, see above') end
+  end)
 end)

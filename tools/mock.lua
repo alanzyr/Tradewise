@@ -82,7 +82,12 @@ C_AuctionHouse = {
   SupportsCopperValues = function() return COPPER end,
   GetItemKeyFromItem = function(loc) return { itemID = BAGS[loc.bag][loc.slot][1], itemLevel = 60, itemSuffix = 0 } end,
   MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
-  GetItemCommodityStatus = function(id) return ITEMS[id] and (ITEMS[id][4] and 2 or 1) or 0 end,
+  -- wants the item's place in the bags, as the game does; a bare id is an error
+  GetItemCommodityStatus = function(loc)
+    if type(loc) ~= 'table' then error('bad argument #1 to GetItemCommodityStatus (Usage: local status = C_AuctionHouse.GetItemCommodityStatus(item))') end
+    local id = BAGS[loc.bag][loc.slot][1]
+    return ITEMS[id] and (ITEMS[id][4] and 2 or 1) or 0
+  end,
   -- everything at once
   ReplicateItems = function() QUERIES = QUERIES + 1; if not CAN_ALL then return end; CAN_ALL = false; REPL = {}; for i, a in ipairs(AUCTIONS) do REPL[i] = a end; event('REPLICATE_ITEM_LIST_UPDATE') end,
   GetNumReplicateItems = function() return #REPL end,

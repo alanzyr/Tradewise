@@ -58,7 +58,7 @@ local function button(parent, text, w, onClick)
   local b = CreateFrame('Button', nil, parent, 'UIPanelButtonTemplate')
   b:SetSize(w, 22)
   b:SetText(text)
-  b:SetScript('OnClick', onClick)
+  b:SetScript('OnClick', TW.safe(onClick))
   return b
 end
 
@@ -139,7 +139,7 @@ local function newList(parent, cols, opt)
       GameTooltip:Show()
     end)
     row:SetScript('OnLeave', function() GameTooltip:Hide() end)
-    row:SetScript('OnClick', function(self, btn)
+    row:SetScript('OnClick', TW.safe(function(self, btn)
       local d = self.d
       if not d or not d.id then return end
       if IsShiftKeyDown and IsShiftKeyDown() then
@@ -147,7 +147,7 @@ local function newList(parent, cols, opt)
         if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
       elseif opt.onClick then opt.onClick(d, btn)
       else U.browse(d.id) end
-    end)
+    end))
     L.rows[r] = row
   end
   L.foot = label(parent, 'GameFontDisableSmall')
@@ -448,7 +448,7 @@ local function buildSell(page)
   l2:SetPoint('LEFT', s.price, 'RIGHT', 16, 0)
   s.qty = input(page, 50)
   s.qty:SetPoint('LEFT', l2, 'RIGHT', 12, 0)
-  for _, e in ipairs({ s.price, s.qty }) do e:SetScript('OnTextChanged', function() sellTotal() end) end
+  for _, e in ipairs({ s.price, s.qty }) do e:SetScript('OnTextChanged', TW.safe(function() sellTotal() end)) end
   s.dur = button(page, '', 90, function(self)
     TW.db.opt.duration = TW.db.opt.duration % 3 + 1
     self:SetText(TW.Sell.DURATION[TW.db.opt.duration])
@@ -461,7 +461,7 @@ local function buildSell(page)
   s.post = button(page, 'Post', 90, function()
     local unit, qty = sellTotal()
     if not unit then TW.log('post button: boxes not complete', s.id, s.price:GetText(), s.qty:GetText()); TW.print('Choose an item and give a price and how many.'); return end
-    local ok, why = TW.Sell.post(s.id, qty, unit, TW.db.opt.duration)
+    local ok, why = TW.Sell.post(s.id, qty, unit, TW.db.opt.duration, s.live and s.live.commodity)
     if ok then TW.print(string.format('Posted %d %s at %s each.', qty, s.name:GetText() or '', TW.money(unit)))
     else TW.print(why) end
   end)
@@ -723,7 +723,7 @@ local function build()
   buildCraft(U.pages.craft)
   buildLedger(U.pages.ledger)
   buildSettings(U.pages.settings)
-  win:SetScript('OnShow', function() syncScanButton(); U.showTab(U.tab) end)
+  win:SetScript('OnShow', TW.safe(function() syncScanButton(); U.showTab(U.tab) end))
   win:Hide()
 end
 

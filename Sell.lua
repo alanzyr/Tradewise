@@ -19,8 +19,11 @@ local function numSlots(bag)
   return C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag) or 0
 end
 local function location(bag, slot)
-  return ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(bag, slot) or nil
+  if not (ItemLocation and ItemLocation.CreateFromBagAndSlot) then return nil end
+  local ok, loc = pcall(ItemLocation.CreateFromBagAndSlot, ItemLocation, bag, slot)
+  return ok and loc or nil
 end
+Sell.location = location
 
 -- the smallest step of a price: copper where the auction house takes copper, otherwise silver
 function Sell.step()
@@ -73,10 +76,15 @@ function Sell.price(id, live)
 end
 
 -- is the item sold like a commodity (one price list for all sellers) or auction by auction? nil when the game does not say
+-- The game answers this for an item in your bags (it wants the item's place, not its id).
 function Sell.commodity(id)
-  local a = C_AuctionHouse
-  if not a or not a.GetItemCommodityStatus then return nil end
-  local st = a.GetItemCommodityStatus(id)
+  local a, e = C_AuctionHouse, Sell.carried(id)
+  if not a or not a.GetItemCommodityStatus or not e then return nil end
+  local loc = Sell.location(e.bag, e.slot)
+  local ok, st = false, nil
+  if loc then ok, st = pcall(a.GetItemCommodityStatus, loc) end
+  if not ok then ok, st = pcall(a.GetItemCommodityStatus, id) end
+  if not ok then return nil end
   local E = Enum and Enum.ItemCommodityStatus
   if st == (E and E.Commodity or 2) then return true end
   if st == (E and E.Item or 1) then return false end
@@ -86,6 +94,7 @@ end
 local function carried(id)
   for _, b in ipairs(Sell.bags()) do if b.id == id then return b end end
 end
+Sell.carried = carried
 
 -- the game's key for the item you carry: gear comes in variants, and the key says which one
 function Sell.key(id)
@@ -113,13 +122,13 @@ end
 
 -- Posts `qty` units at `unit` copper each. Must be called from a click. Returns true, or false and why.
 local post
-function Sell.post(id, qty, unit, duration)
-  local ok, why = post(id, qty, unit, duration)
+function Sell.post(id, qty, unit, duration, seen)
+  local ok, why = post(id, qty, unit, duration, seen)
   TW.log('post', id, 'qty', qty, 'unit', unit, 'duration', duration, 'commodity', Sell.commodity(id), '->', ok, why)
   return ok, why
 end
 
-post = function(id, qty, unit, duration)
+post = function(id, qty, unit, duration, seen)
   local a = C_AuctionHouse
   if not TW.ahOpen then return false, 'Open the auction house first.' end
   if type(a) ~= 'table' or not a.PostItem or not a.PostCommodity then return false, 'This game has no function to post an auction with. Type /tw probe.' end
@@ -130,6 +139,7 @@ post = function(id, qty, unit, duration)
   if not loc then return false, 'The game could not point at the item in your bags.' end
   unit = round(unit)
   local commodity = Sell.commodity(id)
+  if commodity == nil then commodity = seen end        -- seen: what the price lookup found it to be
   local dep = Sell.deposit(id, qty, duration)
   local ok, confirm
   if commodity then

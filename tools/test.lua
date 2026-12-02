@@ -313,6 +313,11 @@ ok('without the scan functions the scan says so', TW.Scan.start() == false and C
 ok('and the other parts stay quiet', #TW.Mine.rows() == 0 and TW.Sell.post(200, 1, 1, 1) == false)
 C_AuctionHouse = keep
 
+-- an error in one of the addon's own handlers is told, not swallowed
+local chat0 = #CHAT
+TW.listen('TEST_ERROR', function() error('boom') end)
+TW.fire('TEST_ERROR'); TW.fire('TEST_ERROR')
+ok('an error in the addon is written to chat once and to the saved log', #CHAT == chat0 + 1 and CHAT[#CHAT]:find('boom', 1, true) and TW.db.log[#TW.db.log]:find('ERROR', 1, true), CHAT[#CHAT])
 local logged = table.concat(TW.db.log, '\n')
 ok('the saved log tells what was asked and what came back', logged:find('lookup ask 200', 1, true) and logged:find('lookup done 200', 1, true) and logged:find('post 200 qty', 1, true) and logged:find('PostCommodity', 1, true) and #TW.db.log <= 80, #TW.db.log)
 TW.Prices.wipe()

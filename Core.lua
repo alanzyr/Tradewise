@@ -1,6 +1,6 @@
 -- Tradewise: the shared table, saved data, the features that can be turned on and off, events and the slash command.
 local ADDON, TW = ...
-TW.version = '0.4.2'
+TW.version = '0.4.3'
 
 -- Every feature the player can turn off. Scanning itself is the core and is always there.
 TW.MODULES = {
@@ -99,6 +99,20 @@ function TW.log(...)
   while #l > 80 do table.remove(l, 1) end
 end
 
+-- Runs a handler of the addon. An error in it is written to chat (once per error) and to the saved log instead of
+-- vanishing: the game hides addon errors unless it is told to show them. Returns whether it went well.
+local told = {}
+function TW.call(fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok then
+    err = tostring(err)
+    TW.log('ERROR', err)
+    if not told[err] then told[err] = true; TW.print('|cffff5555error|r ' .. err) end
+  end
+  return ok, err
+end
+function TW.safe(fn) return function(...) TW.call(fn, ...) end end
+
 function TW.today() return math.floor(time() / 86400) end
 
 function TW.on(key) return TW.db and TW.db.modules[key] and true or false end
@@ -141,7 +155,7 @@ function TW.listen(what, fn) listeners[what] = listeners[what] or {}; table.inse
 function TW.fire(what, ...)
   local l = listeners[what]
   if not l then return end
-  for i = 1, #l do l[i](...) end
+  for i = 1, #l do TW.call(l[i], ...) end
 end
 
 local function initDB()
@@ -211,7 +225,7 @@ end
 f:SetScript('OnEvent', function(_, event, ...)
   local h = handlers[event]
   if not h then return end
-  for i = 1, #h do h[i](...) end
+  for i = 1, #h do TW.call(h[i], ...) end
 end)
 
 TW.event('ADDON_LOADED', function(name)
@@ -225,7 +239,7 @@ TW.event('AUCTION_HOUSE_CLOSED', function() TW.ahOpen = false; TW.fire('AH', fal
 SLASH_TRADEWISE1 = '/tw'
 SLASH_TRADEWISE2 = '/tradewise'
 SlashCmdList = SlashCmdList or {}
-SlashCmdList['TRADEWISE'] = function(msg)
+SlashCmdList['TRADEWISE'] = TW.safe(function(msg)
   msg = (msg or ''):lower():match('^%s*(.-)%s*$')
   if msg == 'scan' then TW.Scan.start()
   elseif msg == 'stop' then TW.Scan.stop('stopped')
@@ -235,4 +249,4 @@ SlashCmdList['TRADEWISE'] = function(msg)
   elseif msg == 'help' then
     TW.print('/tw opens the window. /tw scan scans the auction house (it must be open). /tw stop ends a scan. /tw tips shows the tips. /tw buy [item link] 1g 50s puts an item on the buy list. /tw probe lists what the game offers for the auction house.')
   else if TW.ui then TW.ui.toggle() end end
-end
+end)
