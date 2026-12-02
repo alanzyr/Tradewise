@@ -3,7 +3,7 @@
 An auction house addon for WoW Forever (interface 16001), in the spirit of TradeSkillMaster but with little to set up.
 Unofficial hobby project. Version 0.4.3. Versions up to 0.3.1 were written for the Classic functions and did not work:
 `/tw probe` in the game (2 Dec 2026, build 1.60.1) showed that Forever has the modern ones (`C_AuctionHouse`,
-`C_TradeSkillUI`, `C_Item`). From 0.4.0 it is rewritten for those. The scan has worked in the game (price list: 7,312 items in 584 s); the rest **has not been run there yet** and is checked
+`C_TradeSkillUI`, `C_Item`). From 0.4.0 it is rewritten for those. The scan has worked in the game (price list: 7,312 items in 584 s), and so have a price lookup and a post from the Sell tab (38 Linen Cloth, 2 Dec 2026); the rest **has not been run there yet** and is checked
 outside it against a stand-in written from the public documentation of those functions (`node tools/test.js`, 87 checks).
 
 ## What it does

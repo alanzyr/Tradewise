@@ -89,7 +89,7 @@ function TW.log(...)
     local v = parts[i]
     if type(v) == 'table' then
       local t = {}
-      for k, x in pairs(v) do if type(x) ~= 'table' then t[#t + 1] = tostring(k) .. '=' .. tostring(x) end end
+      for k, x in pairs(v) do if type(x) ~= 'table' and type(x) ~= 'function' then t[#t + 1] = tostring(k) .. '=' .. tostring(x) end end
       table.sort(t)
       v = '{' .. table.concat(t, ',') .. '}'
     end
